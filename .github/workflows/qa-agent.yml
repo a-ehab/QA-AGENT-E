@@ -1138,6 +1138,18 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Agent status: $status, files changed: $changed"
 
+      - name: Add Maestro tests to the Allure results
+        if: steps.result.outputs.status != 'blocked' && steps.emu.outputs.need == 'true'
+        continue-on-error: true
+        env:
+          RESULTS: ${{ steps.engine.outputs.allure_dir || steps.cfg.outputs.allure_dir }}
+        run: |
+          # Maestro only writes JUnit; give each phone test its steps, video and screenshots in Allure.
+          if [ -s "$OUT/tests.json" ]; then
+            python3 "$KIT/scripts/maestro_allure.py" "$OUT/tests.json" "$RESULTS" --issue "$ISSUE_KEY" \
+              --max-mb "$(jq -r '.recording_max_mb' "$OUT/config.json")"
+          fi
+
       - name: Build Allure report
         id: allure
         if: steps.result.outputs.status != 'blocked'

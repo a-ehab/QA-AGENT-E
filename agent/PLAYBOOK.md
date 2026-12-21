@@ -155,8 +155,12 @@ mobile UI acceptance criteria:
     --test-output-dir .qa-agent-out/maestro/<test-id>
   kill -INT $REC; sleep 2; adb pull /sdcard/<test-id>.mp4 .qa-agent-out/maestro/<test-id>/
   ```
-  The JUnit file lands in the Allure results; the video and Maestro's
-  screenshots are the test's evidence in `tests.json`.
+  Keep the JUnit file name `maestro-<test-id>.xml`. After you finish, the
+  workflow turns each phone test in `tests.json` (`device` starting with
+  `android`) into a full Allure result with its steps, expected/actual, the
+  failure message, the video and every screenshot in
+  `.qa-agent-out/maestro/<test-id>/`. So list the video and screenshots in
+  `evidence`, and give clear `steps`.
 - Use the app's built-in test data or demo mode when it has one, so flows do not
   depend on a live server. Reset state with `launchApp: clearState: true`.
 - A step that fails because of slow emulator rendering is a test problem: add
