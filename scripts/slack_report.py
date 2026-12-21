@@ -10,6 +10,9 @@ Needs a Slack app bot token (SLACK_BOT_TOKEN, scopes chat:write and files:write)
 and the bot invited to the channel. Standard library only.
 
 Usage:
+  slack_report.py start --channel C0123ABCD --issue MA-109 --jira-link URL --story story.md \
+      --run-url URL --triggered-by "Jira automation" [--emulator "monitor app"] \
+      [--test-types '{"admin-web": "Browser (Playwright)"}'] --state-out thread.json
   slack_report.py --channel C0123ABCD --issue MA-109 --jira-link URL --status failed \
       --tests .qa-agent-out/tests.json --summary .qa-agent-out/summary.md \
       --story .qa-agent-out/story.md [--pr URL] [--allure-url URL] \
@@ -83,16 +86,17 @@ def cut(text: str, limit: int) -> str:
 
 
 def story_meta(path: str) -> dict:
-    meta = {"title": "", "type": "", "parent": "", "labels": ""}
+    meta = {"title": "", "type": "", "parent": "", "labels": "", "assignee": ""}
     if not path or not os.path.isfile(path):
         return meta
     with open(path, encoding="utf-8") as fh:
         for line in fh:
             if line.startswith("# ") and not meta["title"]:
                 meta["title"] = line[2:].split(":", 1)[-1].strip()
-            m = re.match(r"- \*\*(Type|Parent / epic|Labels):\*\* (.*)", line)
+            m = re.match(r"- \*\*(Type|Parent / epic|Labels|Assignee):\*\* (.*)", line)
             if m:
-                meta[{"Type": "type", "Parent / epic": "parent", "Labels": "labels"}[m.group(1)]] = m.group(2).strip()
+                meta[{"Type": "type", "Parent / epic": "parent", "Labels": "labels",
+                      "Assignee": "assignee"}[m.group(1)]] = m.group(2).strip()
     return meta
 
 
@@ -153,6 +157,76 @@ def upload(paths: list[tuple[str, str]], channel_id: str, thread_ts: str, commen
     return len(ids)
 
 
+def test_types(labels: str, emulator: str, mapping_json: str) -> list[str]:
+    """What will run, from the ticket's labels (slack_test_types maps label -> text)."""
+    labels_l = [x.strip().lower() for x in labels.split(",") if x.strip()]
+    try:
+        mapping = {str(k).lower(): str(v) for k, v in (json.loads(mapping_json or "{}") or {}).items()}
+    except ValueError:
+        mapping = {}
+    out: list[str] = []
+    for lab in labels_l:
+        if lab in mapping and mapping[lab] not in out:
+            out.append(mapping[lab])
+    if not mapping:
+        if any(re.search(r"web|ui|frontend|front-end|portal|admin", lab) for lab in labels_l):
+            out.append("Browser UI tests")
+        if any(re.search(r"api|backend|back-end|service", lab) for lab in labels_l):
+            out.append("API tests")
+    if emulator:
+        out.append(f"Mobile UI tests on an Android emulator ({emulator})")
+    return out or ["Chosen by the agent from the story and the code"]
+
+
+def reason(triggered_by: str, assignee: str) -> str:
+    t = (triggered_by or "").strip()
+    if t.lower() in ("jira automation", "repository_dispatch"):
+        return f"assigned to {assignee} in Jira" if assignee else "assigned in Jira"
+    if t.lower().startswith("chat request"):
+        who = t[len("chat request"):].strip(" :-()")
+        return f"asked from chat by {who}" if who else "asked from chat"
+    if t.lower() in ("manual", "workflow_dispatch"):
+        return "started by hand from GitHub Actions"
+    return t or "started"
+
+
+def cmd_start(argv: list[str]) -> None:
+    ap = argparse.ArgumentParser(prog="slack_report.py start")
+    ap.add_argument("--channel", required=True)
+    ap.add_argument("--issue", required=True)
+    ap.add_argument("--jira-link", default="")
+    ap.add_argument("--story", default="")
+    ap.add_argument("--run-url", default="")
+    ap.add_argument("--triggered-by", default="")
+    ap.add_argument("--emulator", default="")
+    ap.add_argument("--test-types", default="{}")
+    ap.add_argument("--state-out", default="")
+    a = ap.parse_args(argv)
+    meta = story_meta(a.story)
+    ticket = f"<{a.jira_link}|{esc(a.issue)}>" if a.jira_link.startswith("https://") else esc(a.issue)
+    why = reason(a.triggered_by, meta["assignee"])
+    kinds = test_types(meta["labels"], a.emulator, a.test_types)
+    lines = [
+        f"🧪 *Starting to test {ticket}* {esc(meta['title'])}",
+        f"*Why:* {esc(why)}",
+        "*Will run:* " + esc(", ".join(kinds)),
+    ]
+    extra = [x for x in (meta["type"] and f"Type: {esc(meta['type'])}",
+                         meta["parent"] and f"Parent: {esc(meta['parent'])}",
+                         meta["labels"] and f"Labels: {esc(meta['labels'])}") if x]
+    blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": "\n".join(lines)}}]
+    ctx = extra + ([f"<{a.run_url}|Live run log>"] if a.run_url.startswith("https://") else [])
+    if ctx:
+        blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": "  ·  ".join(ctx)}]})
+    blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": "⏳ In progress. The report will follow in this thread."}]})
+    msg = call("chat.postMessage", payload={"channel": a.channel, "text": f"Starting to test {a.issue} ({why})",
+                                            "blocks": blocks, "unfurl_links": False, "unfurl_media": False})
+    print(f"Posted the start message to Slack channel {msg['channel']}")
+    if a.state_out:
+        with open(a.state_out, "w", encoding="utf-8") as fh:
+            json.dump({"channel": msg["channel"], "ts": msg["ts"], "blocks": blocks[:-1]}, fh)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--channel", required=True, help="channel ID (C...) or name")
@@ -172,6 +246,9 @@ def main() -> None:
     ap.add_argument("--max-files", type=int, default=10)
     ap.add_argument("--max-mb", type=float, default=20)
     ap.add_argument("--no-evidence", action="store_true")
+    ap.add_argument("--channel-id", default="", help="with --thread-ts: reply in the start message's thread")
+    ap.add_argument("--thread-ts", default="")
+    ap.add_argument("--start-state", default="", help="start message state file, to mark it finished")
     a = ap.parse_args()
 
     tests = load_tests(a.tests) if a.tests else []
@@ -239,10 +316,25 @@ def main() -> None:
             blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": cut("*Summary and notes*\n" + summary, 2900)}})
 
     fallback = f"QA agent {a.issue}: {HEADLINE[status]} ({counts['passed']}/{len(tests)} passed)"
-    msg = call("chat.postMessage", payload={"channel": a.channel, "text": fallback, "blocks": blocks,
-                                            "unfurl_links": False, "unfurl_media": False})
-    channel_id, ts = msg["channel"], msg["ts"]
+    payload = {"channel": a.channel, "text": fallback, "blocks": blocks, "unfurl_links": False, "unfurl_media": False}
+    if a.thread_ts and a.channel_id:
+        # Reply under the "Starting to test" message, and show it in the channel too.
+        payload.update({"channel": a.channel_id, "thread_ts": a.thread_ts, "reply_broadcast": True})
+    msg = call("chat.postMessage", payload=payload)
+    channel_id = msg["channel"]
+    ts = a.thread_ts if (a.thread_ts and a.channel_id) else msg["ts"]
     print(f"Posted the report to Slack channel {channel_id}")
+    if a.thread_ts and a.channel_id:
+        done = [{"type": "context", "elements": [{"type": "mrkdwn", "text": f"Finished: {HEADLINE[status]} · {counts['passed']} of {len(tests)} passed. Report in the thread."}]}]
+        start_blocks = []
+        if a.start_state and os.path.isfile(a.start_state):
+            with open(a.start_state, encoding="utf-8") as fh:
+                start_blocks = json.load(fh).get("blocks") or []
+        try:
+            call("chat.update", payload={"channel": a.channel_id, "ts": a.thread_ts,
+                                         "text": f"Tested {a.issue}: {HEADLINE[status]}", "blocks": start_blocks + done})
+        except RuntimeError as e:
+            print(f"::notice::Could not update the start message: {e}", file=sys.stderr)
 
     files: list[tuple[str, str]] = []
     if a.allure_file and os.path.isfile(a.allure_file):
@@ -256,7 +348,10 @@ def main() -> None:
 
 if __name__ == "__main__":
     try:
-        main()
+        if len(sys.argv) > 1 and sys.argv[1] == "start":
+            cmd_start(sys.argv[2:])
+        else:
+            main()
     except (RuntimeError, urllib.error.URLError) as e:
         print(f"::warning::Slack report failed: {e}", file=sys.stderr)
         sys.exit(1)

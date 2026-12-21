@@ -96,9 +96,17 @@ matches the ticket is built.
 
 ## Slack report (last step of every run)
 
-Set `slack_channel` in the config and add the `SLACK_BOT_TOKEN` secret. After
-the tests, the Jira comment and the sheet log, the run posts one message to the
-channel with:
+Set `slack_channel` in the config and add the `SLACK_BOT_TOKEN` secret.
+
+When a run starts (after the scope check), it posts **"Starting to test KEY"**
+with the ticket title, why it started (assigned to someone in Jira, asked from
+chat, or started by hand), what will run (from the ticket's labels, mapped with
+`slack_test_types`, plus the Android emulator when the ticket needs it) and a
+link to the live run log.
+
+When the run ends, the report is posted as a reply in that message's thread
+(also shown in the channel), and the start message is updated with the result.
+The report has:
 
 - the Jira ticket (link, title, type, parent, labels),
 - how many test cases were generated, and how many passed, failed or were skipped,

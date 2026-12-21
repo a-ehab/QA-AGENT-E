@@ -267,6 +267,7 @@ jobs:
             "slack_channel": "",
             "slack_upload_evidence": true,
             "slack_max_files": 10,
+            "slack_test_types": {},
             "cache_lockfiles": "",
             "knowledge_base": true,
             "kb_skills_dir": ".claude/skills",
@@ -318,6 +319,7 @@ jobs:
             echo "android_emulator=$(jq -r '.android_emulator' "$OUT/config.json")"
             echo "android_java=$(jq -r '.android_java_version' "$OUT/config.json")"
             echo "cache=$(jq -r '.cache' "$OUT/config.json")"
+            echo "slack_channel=$(jq -r '.slack_channel' "$OUT/config.json")"
             ce_ver=$(jq -r '.chaos_engine_version' "$OUT/config.json")
             # A pinned ChaosEngine version is cached until the pin changes;
             # "latest" is refreshed once a week (ISO week).
@@ -367,6 +369,96 @@ jobs:
                 echo "$line" >> "$GITHUB_ENV"
               fi
             done <<< "$TEST_ENV"
+          fi
+
+      - name: Fetch Jira story
+        env:
+          JIRA_BASE_URL: ${{ secrets.JIRA_BASE_URL }}
+          JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
+          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+        run: |
+          python3 "$KIT/scripts/jira.py" fetch "$ISSUE_KEY" \
+            --ac-field "$(jq -r '.jira_acceptance_criteria_field' "$OUT/config.json")" \
+            --out "$OUT/story.md"
+          echo "JIRA_LINK=${JIRA_BASE_URL%/}/browse/$ISSUE_KEY" >> "$GITHUB_ENV"
+          head -n 20 "$OUT/story.md"
+
+      # ---- Optional: Android emulator for mobile UI tests (android_emulator: true). The
+      # decision is made early so the Slack "starting" message can say what will run. ----
+      - name: Decide whether this ticket needs the Android emulator
+        id: emu
+        if: steps.cfg.outputs.android_emulator == 'true'
+        env:
+          JIRA_BASE_URL: ${{ secrets.JIRA_BASE_URL }}
+          JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
+          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+        run: |
+          # Which Android app (if any) this ticket needs. android_apps lists the apps,
+          # each with its own JQL, build command and APK path; the first match wins.
+          # Without android_apps, android_build_command / android_apk_path /
+          # android_emulator_jql describe one app. No match = no emulator (web, API tickets).
+          jq -c 'if (.android_apps // []) | length > 0 then .android_apps
+                 else [{name: "app", jql: .android_emulator_jql, build_command: .android_build_command, apk_path: .android_apk_path}] end
+                 | .[]' "$OUT/config.json" > "$RUNNER_TEMP/android-apps.jsonl"
+          need=false
+          while IFS= read -r app; do
+            name=$(jq -r '.name // "app"' <<< "$app")
+            jql=$(jq -r '.jql // ""' <<< "$app")
+            if [ -z "$jql" ] || [ "$(python3 "$KIT/scripts/jira.py" in-scope "$ISSUE_KEY" --jql "$jql")" = "yes" ]; then
+              need=true
+              # The APK is cached by a hash of the app's source files: source_paths
+              # (git pathspecs, ":(exclude)..." allowed) or the whole repo by default.
+              mapfile -t src < <(jq -r '.source_paths // [] | .[]' <<< "$app")
+              [ "${#src[@]}" -gt 0 ] || src=(.)
+              src_hash=$( { git ls-files -s -- "${src[@]}"; jq -c '[.build_command, .apk_path]' <<< "$app"; jq -r '.android_api_level' "$OUT/config.json"; } | sha256sum | cut -c1-20)
+              safe=$(tr -c 'A-Za-z0-9_-' '-' <<< "$name" | sed 's/-*$//')
+              {
+                echo "app=$name"
+                echo "build=$(jq -r '.build_command // ""' <<< "$app")"
+                echo "apk=$(jq -r '.apk_path // ""' <<< "$app")"
+                echo "apk_key=apk-${RUNNER_OS}-${safe}-${src_hash}"
+                echo "gradle_key=gradle-${RUNNER_OS}-${safe}-$( { git ls-files -s -- ':(glob)**/package-lock.json' ':(glob)**/*.gradle' ':(glob)**/*.gradle.kts' ':(glob)**/gradle-wrapper.properties'; } | sha256sum | cut -c1-20)"
+                echo "gradle_prefix=gradle-${RUNNER_OS}-${safe}-"
+              } >> "$GITHUB_OUTPUT"
+              echo "::notice::$ISSUE_KEY needs the Android app '$name' on an emulator"
+              break
+            fi
+          done < "$RUNNER_TEMP/android-apps.jsonl"
+          if [ "$need" = "false" ]; then
+            echo "::notice::$ISSUE_KEY matches no Android app; no emulator for this run"
+          fi
+          echo "need=$need" >> "$GITHUB_OUTPUT"
+          api=$(jq -r '.android_api_level' "$OUT/config.json")
+          {
+            echo "api=$api"
+            echo "sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}"
+            echo "avd_key=avd-${RUNNER_OS}-api${api}-google_apis-x86_64-pixel_6-v1"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Announce the run on Slack
+        id: slackstart
+        if: steps.cfg.outputs.slack_channel != ''
+        continue-on-error: true
+        env:
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          TRIGGERED_BY: ${{ inputs.triggered_by }}
+          NEED_EMU: ${{ steps.emu.outputs.need }}
+          EMU_APP: ${{ steps.emu.outputs.app }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          # "Starting to test KEY" in slack_channel. The final report is posted as a
+          # reply in this message's thread, and this message is updated with the result.
+          if [ -z "$SLACK_BOT_TOKEN" ]; then echo "::notice::No SLACK_BOT_TOKEN secret; no Slack messages"; exit 0; fi
+          python3 "$KIT/scripts/slack_report.py" start \
+            --channel "$(jq -r '.slack_channel' "$OUT/config.json")" --issue "$ISSUE_KEY" \
+            --jira-link "${JIRA_LINK:-}" --story "$OUT/story.md" --run-url "$RUN_URL" \
+            --triggered-by "${TRIGGERED_BY:-$GITHUB_EVENT_NAME}" \
+            --emulator "$([ "$NEED_EMU" = true ] && echo "$EMU_APP")" \
+            --test-types "$(jq -c '.slack_test_types' "$OUT/config.json")" \
+            --state-out "$RUNNER_TEMP/slack-thread.json"
+          if [ -s "$RUNNER_TEMP/slack-thread.json" ]; then
+            echo "SLACK_CHANNEL_ID=$(jq -r .channel "$RUNNER_TEMP/slack-thread.json")" >> "$GITHUB_ENV"
+            echo "SLACK_THREAD_TS=$(jq -r .ts "$RUNNER_TEMP/slack-thread.json")" >> "$GITHUB_ENV"
           fi
 
       # ---- Caches (cache: true). Restored before the slow installs, saved right after
@@ -421,57 +513,6 @@ jobs:
             ~/.cache/pip
             ~/.m2/repository
           key: ${{ steps.depkey.outputs.key }}
-
-      # ---- Optional: Android emulator for mobile UI tests (android_emulator: true) ----
-      - name: Decide whether this ticket needs the Android emulator
-        id: emu
-        if: steps.cfg.outputs.android_emulator == 'true'
-        env:
-          JIRA_BASE_URL: ${{ secrets.JIRA_BASE_URL }}
-          JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
-          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
-        run: |
-          # Which Android app (if any) this ticket needs. android_apps lists the apps,
-          # each with its own JQL, build command and APK path; the first match wins.
-          # Without android_apps, android_build_command / android_apk_path /
-          # android_emulator_jql describe one app. No match = no emulator (web, API tickets).
-          jq -c 'if (.android_apps // []) | length > 0 then .android_apps
-                 else [{name: "app", jql: .android_emulator_jql, build_command: .android_build_command, apk_path: .android_apk_path}] end
-                 | .[]' "$OUT/config.json" > "$RUNNER_TEMP/android-apps.jsonl"
-          need=false
-          while IFS= read -r app; do
-            name=$(jq -r '.name // "app"' <<< "$app")
-            jql=$(jq -r '.jql // ""' <<< "$app")
-            if [ -z "$jql" ] || [ "$(python3 "$KIT/scripts/jira.py" in-scope "$ISSUE_KEY" --jql "$jql")" = "yes" ]; then
-              need=true
-              # The APK is cached by a hash of the app's source files: source_paths
-              # (git pathspecs, ":(exclude)..." allowed) or the whole repo by default.
-              mapfile -t src < <(jq -r '.source_paths // [] | .[]' <<< "$app")
-              [ "${#src[@]}" -gt 0 ] || src=(.)
-              src_hash=$( { git ls-files -s -- "${src[@]}"; jq -c '[.build_command, .apk_path]' <<< "$app"; jq -r '.android_api_level' "$OUT/config.json"; } | sha256sum | cut -c1-20)
-              safe=$(tr -c 'A-Za-z0-9_-' '-' <<< "$name" | sed 's/-*$//')
-              {
-                echo "app=$name"
-                echo "build=$(jq -r '.build_command // ""' <<< "$app")"
-                echo "apk=$(jq -r '.apk_path // ""' <<< "$app")"
-                echo "apk_key=apk-${RUNNER_OS}-${safe}-${src_hash}"
-                echo "gradle_key=gradle-${RUNNER_OS}-${safe}-$( { git ls-files -s -- ':(glob)**/package-lock.json' ':(glob)**/*.gradle' ':(glob)**/*.gradle.kts' ':(glob)**/gradle-wrapper.properties'; } | sha256sum | cut -c1-20)"
-                echo "gradle_prefix=gradle-${RUNNER_OS}-${safe}-"
-              } >> "$GITHUB_OUTPUT"
-              echo "::notice::$ISSUE_KEY needs the Android app '$name' on an emulator"
-              break
-            fi
-          done < "$RUNNER_TEMP/android-apps.jsonl"
-          if [ "$need" = "false" ]; then
-            echo "::notice::$ISSUE_KEY matches no Android app; no emulator for this run"
-          fi
-          echo "need=$need" >> "$GITHUB_OUTPUT"
-          api=$(jq -r '.android_api_level' "$OUT/config.json")
-          {
-            echo "api=$api"
-            echo "sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}"
-            echo "avd_key=avd-${RUNNER_OS}-api${api}-google_apis-x86_64-pixel_6-v1"
-          } >> "$GITHUB_OUTPUT"
 
       - name: Restore cached app build (APK)
         id: apkcache
@@ -677,18 +718,6 @@ jobs:
       - name: Emulator not available
         if: steps.emu.outputs.need == 'true' && steps.android.outcome != 'success'
         run: echo "::warning::The Android emulator could not be started; mobile UI tests will be written but not run. See the previous step's log."
-
-      - name: Fetch Jira story
-        env:
-          JIRA_BASE_URL: ${{ secrets.JIRA_BASE_URL }}
-          JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
-          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
-        run: |
-          python3 "$KIT/scripts/jira.py" fetch "$ISSUE_KEY" \
-            --ac-field "$(jq -r '.jira_acceptance_criteria_field' "$OUT/config.json")" \
-            --out "$OUT/story.md"
-          echo "JIRA_LINK=${JIRA_BASE_URL%/}/browse/$ISSUE_KEY" >> "$GITHUB_ENV"
-          head -n 20 "$OUT/story.md"
 
       - name: Gather knowledge-base sources
         if: steps.cfg.outputs.knowledge_base == 'true'
@@ -1198,6 +1227,7 @@ jobs:
                   --duration-s "$(( $(date +%s) - ${QA_RUN_STARTED:-$(date +%s)} ))"
                   --triggered-by "${TRIGGERED_BY:-$GITHUB_EVENT_NAME}"
                   --max-files "$(jq -r '.slack_max_files' "$cfg")" --max-mb "$(jq -r '.recording_max_mb' "$cfg")")
+            if [ -n "${SLACK_THREAD_TS:-}" ]; then args+=(--channel-id "$SLACK_CHANNEL_ID" --thread-ts "$SLACK_THREAD_TS" --start-state "$RUNNER_TEMP/slack-thread.json"); fi
             if [ -f "$OUT/allure-report/index.html" ]; then args+=(--allure-file "$OUT/allure-report/index.html"); fi
             if [ "$(jq -r '.slack_upload_evidence' "$cfg")" != "true" ]; then args+=(--no-evidence); fi
             python3 "$KIT/scripts/slack_report.py" "${args[@]}" || echo "::warning::Slack report failed"

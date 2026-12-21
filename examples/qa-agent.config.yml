@@ -67,6 +67,8 @@ android_java_version: "17"
 slack_channel: ""             # channel ID (C0123ABCD) or "#name"; the app must be invited to it
 slack_upload_evidence: true   # upload screenshots, recordings and the Allure report in the message's thread
 slack_max_files: 10
+slack_test_types: {}          # label -> what runs, for the "Starting to test" message, e.g.
+                              # {admin-web: "Browser tests (Playwright)", api-admin: "API tests"}; empty = guess from labels
 
 # ---- Caching ----
 cache: true                   # keep ChaosEngine, dependencies, Gradle, the APK and the emulator snapshot between runs
