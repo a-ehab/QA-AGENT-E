@@ -253,6 +253,8 @@ jobs:
             "jira_scope_name": "",
             "jira_scope_comment": true,
             "android_emulator": false,
+            "android_emulator_jql": "",
+            "android_apps": [],
             "android_build_command": "",
             "android_apk_path": "",
             "android_api_level": 34,
@@ -361,8 +363,43 @@ jobs:
           fi
 
       # ---- Optional: Android emulator for mobile UI tests (android_emulator: true) ----
-      - name: Set up Java for the Android build
+      - name: Decide whether this ticket needs the Android emulator
+        id: emu
         if: steps.cfg.outputs.android_emulator == 'true'
+        env:
+          JIRA_BASE_URL: ${{ secrets.JIRA_BASE_URL }}
+          JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
+          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+        run: |
+          # Which Android app (if any) this ticket needs. android_apps lists the apps,
+          # each with its own JQL, build command and APK path; the first match wins.
+          # Without android_apps, android_build_command / android_apk_path /
+          # android_emulator_jql describe one app. No match = no emulator (web, API tickets).
+          jq -c 'if (.android_apps // []) | length > 0 then .android_apps
+                 else [{name: "app", jql: .android_emulator_jql, build_command: .android_build_command, apk_path: .android_apk_path}] end
+                 | .[]' "$OUT/config.json" > "$RUNNER_TEMP/android-apps.jsonl"
+          need=false
+          while IFS= read -r app; do
+            name=$(jq -r '.name // "app"' <<< "$app")
+            jql=$(jq -r '.jql // ""' <<< "$app")
+            if [ -z "$jql" ] || [ "$(python3 "$KIT/scripts/jira.py" in-scope "$ISSUE_KEY" --jql "$jql")" = "yes" ]; then
+              need=true
+              {
+                echo "app=$name"
+                echo "build=$(jq -r '.build_command // ""' <<< "$app")"
+                echo "apk=$(jq -r '.apk_path // ""' <<< "$app")"
+              } >> "$GITHUB_OUTPUT"
+              echo "::notice::$ISSUE_KEY needs the Android app '$name' on an emulator"
+              break
+            fi
+          done < "$RUNNER_TEMP/android-apps.jsonl"
+          if [ "$need" = "false" ]; then
+            echo "::notice::$ISSUE_KEY matches no Android app; no emulator for this run"
+          fi
+          echo "need=$need" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Java for the Android build
+        if: steps.emu.outputs.need == 'true'
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -370,15 +407,19 @@ jobs:
 
       - name: Build the Android app and start an emulator
         id: android
-        if: steps.cfg.outputs.android_emulator == 'true'
+        if: steps.emu.outputs.need == 'true'
         continue-on-error: true
+        env:
+          APP_NAME: ${{ steps.emu.outputs.app }}
+          APP_BUILD: ${{ steps.emu.outputs.build }}
+          APP_APK: ${{ steps.emu.outputs.apk }}
         run: |
           set -euo pipefail
-          build=$(jq -r '.android_build_command' "$OUT/config.json")
-          apk_glob=$(jq -r '.android_apk_path' "$OUT/config.json")
+          build="$APP_BUILD"
+          apk_glob="$APP_APK"
           api=$(jq -r '.android_api_level' "$OUT/config.json")
           if [ -z "$build" ] || [ -z "$apk_glob" ]; then
-            echo "::warning::android_emulator is on but android_build_command or android_apk_path is empty"
+            echo "::warning::Android app '$APP_NAME' has no build command or APK path"
             exit 1
           fi
           echo "Building the app: $build"
@@ -415,11 +456,12 @@ jobs:
           {
             echo "ANDROID_EMULATOR_ACTIVE=1"
             echo "ANDROID_APK=$apk"
+            echo "ANDROID_APP=$APP_NAME"
           } >> "$GITHUB_ENV"
           echo "Emulator ready with $apk installed"
 
       - name: Emulator not available
-        if: steps.cfg.outputs.android_emulator == 'true' && steps.android.outcome != 'success'
+        if: steps.emu.outputs.need == 'true' && steps.android.outcome != 'success'
         run: echo "::warning::The Android emulator could not be started; mobile UI tests will be written but not run. See the previous step's log."
 
       - name: Fetch Jira story
@@ -590,7 +632,7 @@ jobs:
             5. ChaosEngine active in this run: ${{ env.CHAOS_ENGINE_ACTIVE == '1' && 'yes. Follow the playbook section "Working with ChaosEngine".' || 'no.' }}
             6. shaft-mcp live recording available: ${{ env.SHAFT_MCP_ACTIVE == '1' && 'yes. Follow the playbook section "Live recording with shaft-mcp".' || 'no.' }}
             7. Knowledge base: mode "${{ env.KB_MODE || 'off' }}", skills in "${{ env.KB_DIR }}", sources hash "${{ env.KB_SOURCES_HASH }}". Follow the playbook section "Knowledge base" before step 1 of the playbook.
-            8. Android emulator with the app installed: ${{ env.ANDROID_EMULATOR_ACTIVE == '1' && format('yes ({0}). Follow the playbook section "Mobile UI tests on the Android emulator".', env.ANDROID_APK) || (steps.cfg.outputs.android_emulator == 'true' && 'no, it failed to start. Write mobile UI flows but mark them not run.' || 'no.') }}
+            8. Android emulator with the app installed: ${{ env.ANDROID_EMULATOR_ACTIVE == '1' && format('yes, app "{0}" ({1}). Follow the playbook section "Mobile UI tests on the Android emulator".', env.ANDROID_APP, env.ANDROID_APK) || (steps.emu.outputs.need == 'true' && 'no, it failed to start. Write mobile UI flows but mark them not run.' || 'no.') }}
           claude_args: >-
             --model ${{ steps.cfg.outputs.model }}
             --max-turns ${{ steps.cfg.outputs.max_turns }}
