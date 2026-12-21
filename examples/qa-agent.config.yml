@@ -52,6 +52,13 @@ android_emulator_jql: ""      # start the emulator only for tickets matching thi
                               # empty = every run (useful when the repo also has web or API tickets)
 android_build_command: ""     # e.g. "npm ci && npx expo prebuild -p android --no-install && cd android && ./gradlew assembleDebug -PreactNativeArchitectures=x86_64"
 android_apk_path: ""          # e.g. android/app/build/outputs/apk/debug/*.apk
+# Several apps in one repo: list them instead; the first whose JQL matches the
+# ticket is built and installed. Tickets matching none get no emulator.
+android_apps: []
+#  - name: customer app
+#    jql: "labels = customer-app"
+#    build_command: "cd customer && npm ci && npx expo prebuild -p android --no-install && cd android && ./gradlew assembleDebug -PreactNativeArchitectures=x86_64"
+#    apk_path: customer/android/app/build/outputs/apk/debug/*.apk
 android_api_level: 34
 android_java_version: "17"
 allow_dependency_changes: false   # let the agent add a test-only dev dependency (e.g. an Allure reporter)

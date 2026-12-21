@@ -89,7 +89,9 @@ flows there with a screen recording per test (attached to the Jira ticket). If
 the emulator can't start, the run carries on and marks those tests "not run".
 It adds 20 to 30 minutes, so raise `timeout_minutes` in the caller to about 90.
 In a repo that also gets web or API tickets, set `android_emulator_jql` (for
-example `labels = mobile`) so only mobile tickets pay for the emulator.
+example `labels = mobile`) so only mobile tickets pay for the emulator. With
+more than one app in the repo, list them under `android_apps` (name, jql,
+build_command, apk_path); the first app whose JQL matches the ticket is built.
 
 ## Set up a repository (about 15 minutes)
 
