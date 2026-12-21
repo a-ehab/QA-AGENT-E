@@ -911,6 +911,20 @@ jobs:
             fi
             git clean -fdq "${keep[@]}" -- .claude .agents 2>/dev/null || true
           fi
+          # ChaosEngine also writes files while the agent works (hook state, host
+          # rules, code memory, plugin markers). Drop any that were not in the base.
+          if [ "${CHAOS_ENGINE_ACTIVE:-}" = "1" ]; then
+            git ls-files --others --exclude-standard | grep -E '(^|/)\.chaos-engine-owned-directory$' | while IFS= read -r m; do
+              d=$(dirname "$m")
+              if [ "$d" != "." ] && [ -z "$(git ls-files -- "$d")" ]; then rm -rf -- "$d"; else rm -f -- "$m"; fi
+            done || true
+            git ls-files --others --exclude-standard | while IFS= read -r f; do
+              case "$f" in
+                .chaos-engine*|*/.chaos-engine*|.grok/*|.claude-plugin/*|.codex/*|.codex-plugin/*|entities.json)
+                  rm -f -- "$f" ;;
+              esac
+            done || true
+          fi
 
           status=$(jq -r '.status // "failed"' "$OUT/result.json")
           title=$(jq -r --arg k "$ISSUE_KEY" '.pr_title // ("test(" + $k + "): automated tests")' "$OUT/result.json")
