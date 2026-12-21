@@ -150,6 +150,19 @@ shaft-mcp for live recording (and SHAFT skills), and reads Allure results from
 `<shaft_dir>/allure-results`. Jira, the sheet and Slack get the same reports;
 Slack names the engine.
 
+## Test focus: E2E first or balanced
+
+`test_focus: e2e` makes the agent test every ticket that has a UI mostly through
+the screens (Playwright or SHAFT web for web apps, Maestro on the emulator for
+phone apps) against a real backend, using API calls only to set up data and
+check results. Backend-only tickets still get API tests. `balanced` (the
+default) lets the agent pick the mix. A ticket label overrides it per run:
+`e2e_label` (default `e2e`) forces E2E first, `api_only_label` (default
+`api-only`) forces API and unit tests only and skips the emulator. The focus is
+shown next to the engine in Slack and the sheet. For phone apps to reach a test
+backend on the runner, list its port in `android_reverse_ports` and build the
+test APK so it can use it (see the repo's `extra_instructions`).
+
 ## Hosted Allure reports (a link anyone can open)
 
 Set `allure_publish_repo` to a **public** repo (for example `you/qa-reports`) and

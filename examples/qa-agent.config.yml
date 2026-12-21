@@ -60,6 +60,14 @@ android_apps: []
 #    build_command: "cd customer && npm ci && npx expo prebuild -p android --no-install && cd android && ./gradlew assembleDebug -PreactNativeArchitectures=x86_64"
 #    apk_path: customer/android/app/build/outputs/apk/debug/*.apk
 #    source_paths: [customer, ":(exclude)customer/.maestro"]   # git pathspecs; a change here rebuilds the APK
+android_reverse_ports: []      # e.g. [3100]: the emulator's localhost:3100 reaches a test backend started on the runner
+
+# Test focus. e2e = tickets with a UI are tested mostly through the screens against a real
+# backend (API calls only for setup and checks); balanced = the agent picks the mix.
+# Ticket labels override it: e2e_label forces E2E first, api_only_label forces API/unit tests only.
+test_focus: balanced
+e2e_label: e2e
+api_only_label: api-only
 android_api_level: 34
 android_java_version: "17"
 

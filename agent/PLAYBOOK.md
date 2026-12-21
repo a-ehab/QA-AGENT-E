@@ -168,6 +168,28 @@ mobile UI acceptance criteria:
 - If the emulator is not available, still write the flows, and record each
   with status `skipped` in `tests.json` and the note "Not run: no Android device".
 
+## E2E-first focus
+
+When the prompt says the test focus is "E2E first", test the story the way a
+user meets it, through the screens:
+
+- **Tickets with a UI** (web app, phone app): cover every acceptance criterion
+  with at least one UI test that goes through the real screens and a real
+  backend: Playwright (or SHAFT web tests when the engine is SHAFT) for web,
+  Maestro on the emulator for phone apps. Most new tests should be UI tests.
+- **API calls only support those tests**: reset data, set the clock, create
+  what a test needs, and check server state after a UI step. Add a separate API
+  test only for something the UI can't reach (a validation error the form
+  never sends, a role the app never uses), and say so in its `notes`.
+- **Phone apps talk to the test backend, not built-in test data**, when the
+  repository explains how (see `extra_instructions`). Start the backend first,
+  and keep flows independent: reset data before each flow.
+- **Tickets with no UI** (backend, API, jobs) still get API and unit tests.
+- If the emulator or the browser can't run, still write the UI tests, mark
+  them `skipped` with the reason, and add API tests so the AC is still checked.
+- `type` in `tests.json` should say what the test is ("UI / E2E" for screen
+  tests) so the report shows the mix.
+
 ## Steps
 
 ### 1. Understand the story
