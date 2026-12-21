@@ -78,6 +78,11 @@ shaft_label: shaft
 shaft_dir: ""                 # folder of the SHAFT (Maven) project, e.g. shaft-tests
 shaft_java_version: "25"      # SHAFT 10.x needs Java 25
 
+# ---- Hosted Allure report (a link anyone can open; the report is PUBLIC) ----
+allure_publish_repo: ""       # public repo whose GitHub Pages hosts the reports, e.g. you/qa-reports
+allure_publish_branch: gh-pages
+allure_publish_prefix: ""     # folder in that repo; default = this repo's name
+
 # ---- Caching ----
 cache: true                   # keep ChaosEngine, dependencies, Gradle, the APK and the emulator snapshot between runs
 cache_lockfiles: ""           # space-separated file names to key the dependency cache on; empty = common lockfiles

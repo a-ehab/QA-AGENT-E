@@ -148,6 +148,34 @@ shaft-mcp for live recording (and SHAFT skills), and reads Allure results from
 `<shaft_dir>/allure-results`. Jira, the sheet and Slack get the same reports;
 Slack names the engine.
 
+## Hosted Allure reports (a link anyone can open)
+
+Set `allure_publish_repo` to a **public** repo (for example `you/qa-reports`) and
+add the `ALLURE_PUBLISH_TOKEN` secret. Each run publishes the full Allure report
+to that repo's GitHub Pages site, one folder per run:
+
+`https://<owner>.github.io/<repo>/<prefix>/<KEY>/run-<n>/` (and `.../<KEY>/latest/`)
+
+The link is used in the Jira results table (each row opens its own test), the
+PR, the Slack report and the Test Strategy sheet. It works about a minute after
+the run, once Pages has built.
+
+**Everything in the report is public**: test names, steps, request and response
+data, screenshots and videos. Use test accounts and test data only.
+
+Setup:
+1. Create a public repo for the reports (or reuse one). Pages: Settings > Pages >
+   Deploy from a branch > `gh-pages` / root (the first run creates the branch; the
+   token can also switch Pages on if it has Pages write).
+2. Create a fine-grained token with access to only that repo, permissions
+   Contents: Read and write, Pages: Read and write.
+3. In the tested repo add it as the secret `ALLURE_PUBLISH_TOKEN`.
+4. In `.github/qa-agent.yml`: `allure_publish_repo: you/qa-reports`
+   (optional `allure_publish_prefix`, default the tested repo's name).
+
+Without it, `allure_pages: true` publishes to the tested repo's own gh-pages,
+otherwise the report is a downloadable run artifact.
+
 ## Caching (on by default)
 
 With `cache: true` the run keeps these between runs (GitHub Actions cache, so

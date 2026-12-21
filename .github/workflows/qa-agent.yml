@@ -80,6 +80,9 @@ on:
       SLACK_BOT_TOKEN:
         description: Optional Slack app bot token (chat:write, files:write) for the full run report in slack_channel
         required: false
+      ALLURE_PUBLISH_TOKEN:
+        description: Token with Contents (and Pages) write on allure_publish_repo, to host Allure reports as links
+        required: false
       GOOGLE_SERVICE_ACCOUNT_JSON:
         description: Service account key with Editor access to the Test Strategy sheet
         required: false
@@ -257,6 +260,9 @@ jobs:
             "jira_attach_recordings": true,
             "recording_max_mb": 20,
             "allure_pages": false,
+            "allure_publish_repo": "",
+            "allure_publish_branch": "gh-pages",
+            "allure_publish_prefix": "",
             "auto_run_on_jira": false,
             "jira_scope_jql": "",
             "jira_scope_name": "",
@@ -323,7 +329,12 @@ jobs:
             echo "max_turns=$(jq -r '.max_turns' "$OUT/config.json")"
             echo "allure_dir=$(jq -r '.allure_results_dir' "$OUT/config.json")"
             echo "chaos_engine=$(jq -r '.chaos_engine' "$OUT/config.json")"
-            echo "allure_pages=$(jq -r '.allure_pages' "$OUT/config.json")"
+            pub=$(jq -r '.allure_publish_repo' "$OUT/config.json")
+            if [ "$(jq -r '.allure_pages' "$OUT/config.json")" = "true" ] || [ -n "$pub" ]; then
+              echo "allure_pages=true"
+            else
+              echo "allure_pages=false"
+            fi
             echo "knowledge_base=$(jq -r '.knowledge_base' "$OUT/config.json")"
             echo "android_emulator=$(jq -r '.android_emulator' "$OUT/config.json")"
             echo "android_java=$(jq -r '.android_java_version' "$OUT/config.json")"
@@ -476,6 +487,12 @@ jobs:
               echo "${dir:+$dir/}allure/"
               echo "${dir:+$dir/}.allure/"
               echo "${dir:+$dir/}execution-summary/"
+              echo "${dir:+$dir/}performanceReport/"
+              echo "${dir:+$dir/}allurerc.yaml"
+              echo "${dir:+$dir/}generate_allure_report.sh"
+              echo "${dir:+$dir/}generate_allure_report.bat"
+              echo "${dir:+$dir/}video/"
+              echo "${dir:+$dir/}screenshots/"
             } >> .git/info/exclude
           else
             name=$(jq -r '.default_engine_name' "$cfg")
@@ -1129,34 +1146,74 @@ jobs:
       - name: Publish Allure report to GitHub Pages
         id: pages
         if: steps.allure.outputs.built == 'true' && fromJSON(steps.cfg.outputs.allure_pages)
+        continue-on-error: true
         env:
           RESULTS: ${{ steps.engine.outputs.allure_dir || steps.cfg.outputs.allure_dir }}
+          PUBLISH_TOKEN: ${{ secrets.ALLURE_PUBLISH_TOKEN }}
         run: |
-          # Optional: host the report so each Jira row can link to its own Allure test.
-          # Note: Pages sites of private repos are public unless you are on Enterprise Cloud.
+          # Host the full report so every Jira row, the PR, Slack and the sheet link to a
+          # page that opens in the browser. With allure_publish_repo the report goes to
+          # that (public) repo's Pages site, one folder per run; otherwise to this repo's
+          # gh-pages. Pages sites are public unless you are on GitHub Enterprise Cloud.
+          cfg="$OUT/config.json"
+          pub=$(jq -r '.allure_publish_repo' "$cfg")
+          branch=$(jq -r '.allure_publish_branch' "$cfg")
+          prefix=$(jq -r '.allure_publish_prefix' "$cfg"); prefix=${prefix%/}
           site="$RUNNER_TEMP/pages"
-          dest="qa-agent/$ISSUE_KEY/run-$GITHUB_RUN_NUMBER"
-          if git fetch -q origin gh-pages:gh-pages 2>/dev/null; then
-            git worktree add -q "$site" gh-pages
+          if [ -n "$pub" ]; then
+            if [[ ! "$pub" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then echo "::error::allure_publish_repo must be owner/name"; exit 1; fi
+            if [ -z "$PUBLISH_TOKEN" ]; then echo "::warning::allure_publish_repo is set but the ALLURE_PUBLISH_TOKEN secret is missing"; exit 1; fi
+            [ -n "$prefix" ] || prefix="${GITHUB_REPOSITORY#*/}"
+            remote="https://x-access-token:${PUBLISH_TOKEN}@github.com/$pub.git"
+            if git ls-remote --exit-code --heads "$remote" "$branch" >/dev/null 2>&1; then
+              git clone -q --depth 1 --branch "$branch" "$remote" "$site"
+            else
+              git init -q "$site" && git -C "$site" checkout -q --orphan "$branch" && git -C "$site" remote add origin "$remote"
+            fi
+            repo_for_url="$pub"
           else
-            git worktree add -q --orphan -b gh-pages "$site"
+            remote=origin
+            if git fetch -q origin "$branch:$branch" 2>/dev/null; then
+              git worktree add -q "$site" "$branch"
+            else
+              git worktree add -q --orphan -b "$branch" "$site"
+            fi
+            repo_for_url="$GITHUB_REPOSITORY"
           fi
+          dest="${prefix:+$prefix/}$ISSUE_KEY/run-$GITHUB_RUN_NUMBER"
+          [ -n "$pub" ] || dest="qa-agent/$dest"
           mkdir -p "$site/$dest"
           npx --yes allure-commandline@2 generate "$RESULTS" -o "$site/$dest" --clean
           touch "$site/.nojekyll"
+          # "latest" page per ticket, so one link always shows the newest run.
+          printf '<!doctype html><meta http-equiv="refresh" content="0; url=../run-%s/">\n' "$GITHUB_RUN_NUMBER" > "$RUNNER_TEMP/latest.html"
+          mkdir -p "$site/${dest%/run-*}/latest" && cp "$RUNNER_TEMP/latest.html" "$site/${dest%/run-*}/latest/index.html"
           git -C "$site" add -A
           git -C "$site" -c user.name="github-actions[bot]" \
             -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
             commit -q -m "Allure report for $ISSUE_KEY (run $GITHUB_RUN_NUMBER)"
-          git -C "$site" push -q origin gh-pages
-          base=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .html_url 2>/dev/null || true)
+          for i in 1 2 3; do
+            git -C "$site" push -q origin "HEAD:$branch" && break
+            git -C "$site" pull -q --rebase origin "$branch" || true
+            sleep 3
+          done
+          if [ -n "$pub" ]; then
+            # Turn Pages on for the branch if it is off (needs Pages write on the token).
+            GH_TOKEN="$PUBLISH_TOKEN" gh api "repos/$pub/pages" >/dev/null 2>&1 || \
+              GH_TOKEN="$PUBLISH_TOKEN" gh api -X POST "repos/$pub/pages" -f "source[branch]=$branch" -f "source[path]=/" >/dev/null 2>&1 || \
+              echo "::warning::Could not turn on GitHub Pages for $pub; enable it in Settings > Pages (branch $branch)"
+            base=$(GH_TOKEN="$PUBLISH_TOKEN" gh api "repos/$pub/pages" --jq .html_url 2>/dev/null || true)
+          else
+            base=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .html_url 2>/dev/null || true)
+          fi
           if [ -z "$base" ]; then
-            echo "::warning::GitHub Pages is not enabled (Settings > Pages > Deploy from branch: gh-pages)"
-            base="https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/"
+            owner=${repo_for_url%%/*}; name=${repo_for_url#*/}
+            base="https://${owner,,}.github.io/${name}/"
           fi
           url="${base%/}/$dest/"
           python3 "$KIT/scripts/allure_map.py" "$site/$dest" "$url" > "$OUT/allure-map.json"
           echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "::notice::Allure report: $url (live about a minute after the Pages build)"
 
       - name: Build results table
         if: steps.result.outputs.status != 'blocked'
@@ -1195,7 +1252,10 @@ jobs:
             echo "**Jira:** [$ISSUE_KEY]($JIRA_LINK)  "
             echo "**Agent result:** \`$STATUS\`  "
             if [ -n "$ALLURE_URL" ]; then
-              echo "**Allure report:** [download]($ALLURE_URL) (single HTML file, open in a browser)  "
+              case "$ALLURE_URL" in
+                *github.io*) echo "**Allure report:** [open]($ALLURE_URL)  " ;;
+                *) echo "**Allure report:** [download]($ALLURE_URL) (single HTML file, open in a browser)  " ;;
+              esac
             fi
             echo "**Run:** [workflow log]($RUN_URL)"
             echo
@@ -1357,7 +1417,8 @@ jobs:
                   --triggered-by "${TRIGGERED_BY:-$GITHUB_EVENT_NAME}"
                   --max-files "$(jq -r '.slack_max_files' "$cfg")" --max-mb "$(jq -r '.recording_max_mb' "$cfg")")
             if [ -n "${SLACK_THREAD_TS:-}" ]; then args+=(--channel-id "$SLACK_CHANNEL_ID" --thread-ts "$SLACK_THREAD_TS" --start-state "$RUNNER_TEMP/slack-thread.json"); fi
-            if [ -f "$OUT/allure-report/index.html" ]; then args+=(--allure-file "$OUT/allure-report/index.html"); fi
+            # A hosted report is linked; otherwise the single-file report goes in the thread.
+            if [ -z "$ALLURE_URL" ] && [ -f "$OUT/allure-report/index.html" ]; then args+=(--allure-file "$OUT/allure-report/index.html"); fi
             # Recordings are attached to the Jira ticket, or else kept in the run's artifacts.
             if [ "$(jq -r '.jira_attach_recordings' "$cfg")" = "true" ] && [ -n "${JIRA_LINK:-}" ]; then
               args+=(--evidence-url "$JIRA_LINK")
@@ -1378,7 +1439,7 @@ jobs:
         env:
           STATUS: ${{ steps.result.outputs.status }}
           PR_URL: ${{ steps.pr.outputs.url }}
-          ALLURE_URL: ${{ steps.upload.outputs.artifact-url }}
+          ALLURE_URL: ${{ steps.pages.outputs.url || steps.upload.outputs.artifact-url }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           mkdir -p "$OUT/result"
