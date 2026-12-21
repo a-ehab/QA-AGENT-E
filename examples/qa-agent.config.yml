@@ -63,6 +63,11 @@ android_apps: []
 android_api_level: 34
 android_java_version: "17"
 
+# ---- Slack report (needs the SLACK_BOT_TOKEN secret; see README "Slack report") ----
+slack_channel: ""             # channel ID (C0123ABCD) or "#name"; the app must be invited to it
+slack_upload_evidence: true   # upload screenshots, recordings and the Allure report in the message's thread
+slack_max_files: 10
+
 # ---- Caching ----
 cache: true                   # keep ChaosEngine, dependencies, Gradle, the APK and the emulator snapshot between runs
 cache_lockfiles: ""           # space-separated file names to key the dependency cache on; empty = common lockfiles

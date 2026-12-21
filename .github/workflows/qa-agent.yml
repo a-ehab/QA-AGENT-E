@@ -70,7 +70,10 @@ on:
         description: Optional KEY=VALUE lines for the app under test (base URL, test users)
         required: false
       NOTIFY_WEBHOOK_URL:
-        description: Optional Slack / Google Chat incoming webhook for "PR ready" messages
+        description: Optional Slack / Google Chat incoming webhook for a one-line "run finished" message
+        required: false
+      SLACK_BOT_TOKEN:
+        description: Optional Slack app bot token (chat:write, files:write) for the full run report in slack_channel
         required: false
       GOOGLE_SERVICE_ACCOUNT_JSON:
         description: Service account key with Editor access to the Test Strategy sheet
@@ -227,6 +230,7 @@ jobs:
           CONFIG_PATH: ${{ inputs.config_path }}
         run: |
           mkdir -p "$OUT"
+          echo "QA_RUN_STARTED=$(date +%s)" >> "$GITHUB_ENV"
           defaults='{
             "framework_hint": "",
             "test_dir": "",
@@ -260,6 +264,9 @@ jobs:
             "android_api_level": 34,
             "android_java_version": "17",
             "cache": true,
+            "slack_channel": "",
+            "slack_upload_evidence": true,
+            "slack_max_files": 10,
             "cache_lockfiles": "",
             "knowledge_base": true,
             "kb_skills_dir": ".claude/skills",
@@ -1161,21 +1168,44 @@ jobs:
             --tests "$OUT/tests.json" --allure-map "$OUT/allure-map.json" --legend "$OUT/legend.json" \
             || echo "::warning::Could not log to the Test Strategy sheet"
 
-      - name: Notify
+      - name: Report to Slack
         if: always() && steps.result.outcome == 'success'
         env:
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
           WEBHOOK: ${{ secrets.NOTIFY_WEBHOOK_URL }}
           STATUS: ${{ steps.result.outputs.status }}
           PR_URL: ${{ steps.pr.outputs.url }}
+          ALLURE_URL: ${{ steps.pages.outputs.url }}
+          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+          TRIGGERED_BY: ${{ inputs.triggered_by }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          if [ -z "$WEBHOOK" ]; then exit 0; fi
-          if [ -n "$PR_URL" ]; then
-            text="QA agent finished $ISSUE_KEY ($STATUS): $PR_URL"
-          else
-            text="QA agent finished $ISSUE_KEY ($STATUS), no PR opened: $JIRA_LINK"
+          # Last step: the full run report (ticket, test counts, PR, Allure, failing
+          # tests, summary) with screenshots, recordings and the Allure report in the
+          # message's thread. Needs SLACK_BOT_TOKEN + slack_channel; otherwise falls back
+          # to a one-line message on NOTIFY_WEBHOOK_URL.
+          cfg="$OUT/config.json"
+          channel=$(jq -r '.slack_channel' "$cfg")
+          total=0; passed=0
+          if [ -s "$OUT/tests.json" ] && jq -e 'type == "array"' "$OUT/tests.json" >/dev/null 2>&1; then
+            total=$(jq 'length' "$OUT/tests.json")
+            passed=$(jq '[.[] | select((.status // "") | ascii_downcase == "passed")] | length' "$OUT/tests.json")
           fi
-          jq -n --arg t "$text" '{text: $t}' | curl -fsS -X POST -H 'Content-Type: application/json' --data @- "$WEBHOOK" >/dev/null \
-            || echo "::warning::Notification failed"
+          if [ -n "$SLACK_BOT_TOKEN" ] && [ -n "$channel" ]; then
+            args=(--channel "$channel" --issue "$ISSUE_KEY" --jira-link "${JIRA_LINK:-}" --status "$STATUS"
+                  --tests "$OUT/tests.json" --summary "$OUT/summary.md" --story "$OUT/story.md"
+                  --pr "$PR_URL" --allure-url "${ALLURE_URL:-$ARTIFACT_URL}" --run-url "$RUN_URL"
+                  --duration-s "$(( $(date +%s) - ${QA_RUN_STARTED:-$(date +%s)} ))"
+                  --triggered-by "${TRIGGERED_BY:-$GITHUB_EVENT_NAME}"
+                  --max-files "$(jq -r '.slack_max_files' "$cfg")" --max-mb "$(jq -r '.recording_max_mb' "$cfg")")
+            if [ -f "$OUT/allure-report/index.html" ]; then args+=(--allure-file "$OUT/allure-report/index.html"); fi
+            if [ "$(jq -r '.slack_upload_evidence' "$cfg")" != "true" ]; then args+=(--no-evidence); fi
+            python3 "$KIT/scripts/slack_report.py" "${args[@]}" || echo "::warning::Slack report failed"
+          elif [ -n "$WEBHOOK" ]; then
+            text="QA agent finished $ISSUE_KEY ($STATUS): $passed of $total tests passed. ${PR_URL:-No PR opened.} ${JIRA_LINK:-}"
+            jq -n --arg t "$text" '{text: $t}' | curl -fsS -X POST -H 'Content-Type: application/json' --data @- "$WEBHOOK" >/dev/null \
+              || echo "::warning::Notification failed"
+          fi
 
       - name: Save run result
         if: always()

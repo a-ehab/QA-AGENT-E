@@ -94,6 +94,36 @@ more than one app in the repo, list them under `android_apps` (name, jql,
 build_command, apk_path, optional source_paths); the first app whose JQL
 matches the ticket is built.
 
+## Slack report (last step of every run)
+
+Set `slack_channel` in the config and add the `SLACK_BOT_TOKEN` secret. After
+the tests, the Jira comment and the sheet log, the run posts one message to the
+channel with:
+
+- the Jira ticket (link, title, type, parent, labels),
+- how many test cases were generated, and how many passed, failed or were skipped,
+- links to the pull request, the Allure report and the run log,
+- the failing tests with the agent's note on each (possible bugs),
+- the agent's summary and notes.
+
+The single-file Allure report and each test's screenshots and recordings are
+uploaded as replies in that message's thread (failing tests first, at most
+`slack_max_files`, each under `recording_max_mb`). A chat request for several
+tickets posts one report per ticket.
+
+Set up (about 5 minutes):
+
+1. Go to https://api.slack.com/apps, **Create New App > From scratch**, pick your workspace.
+2. **OAuth & Permissions > Bot Token Scopes**: add `chat:write` and `files:write`.
+3. **Install to Workspace**, then copy the **Bot User OAuth Token** (`xoxb-...`).
+4. In the repo: **Settings > Secrets and variables > Actions > New repository secret**,
+   name `SLACK_BOT_TOKEN`, paste the token.
+5. In Slack, open the channel and type `/invite @<your app name>`.
+6. Put the channel in `.github/qa-agent.yml`: `slack_channel: "C0123ABCD"` (channel
+   details > About > Channel ID) or `slack_channel: "#qa-reports"`.
+
+An incoming webhook can't upload files, so `NOTIFY_WEBHOOK_URL` only sends a one-line message.
+
 ## Caching (on by default)
 
 With `cache: true` the run keeps these between runs (GitHub Actions cache, so
@@ -133,7 +163,8 @@ already keeps these files.
    | `JIRA_API_TOKEN` | yes | Cloud API token, or Data Center personal access token |
    | `TEST_ENV` | usually | `KEY=VALUE` lines for the app under test, e.g. `BASE_URL=...`, test user logins |
    | `QA_AGENT_GH_TOKEN` | optional | PAT/app token so the agent's PR triggers your normal CI (PRs opened with the default token don't) |
-   | `NOTIFY_WEBHOOK_URL` | optional | Slack or Google Chat incoming webhook |
+   | `SLACK_BOT_TOKEN` | optional | Slack app bot token for the full run report (see "Slack report") |
+   | `NOTIFY_WEBHOOK_URL` | optional | Slack or Google Chat incoming webhook for a one-line message instead |
    | `GOOGLE_SERVICE_ACCOUNT_JSON` | optional | service account key for Test Strategy sheet logging |
 
    Use organization-level secrets to share them across repos.
