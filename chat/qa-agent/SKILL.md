@@ -65,7 +65,7 @@ unzip -oq /tmp/qa-result.zip -d /tmp/qa-result
 cat /tmp/qa-result/run.json /tmp/qa-result/summary.md
 ```
 
-`run.json` has `status` (passed / failed / blocked), `pr_url`, `allure_url`,
+`run.json` has `status` (passed / failed / blocked / out_of_scope), `pr_url`, `allure_url`,
 `run_url` and `jira_url`. `summary.md` has the coverage table, suspected
 product bugs, and gaps.
 
@@ -81,6 +81,9 @@ Reply in this shape, short:
 - The coverage table as it is in `summary.md`.
 - Suspected bugs, each in one line, if any.
 - Questions for the story owner, if blocked.
+- If `status` is `out_of_scope`: say in one line that the ticket is outside the
+  repo's scope (`scope` in `run.json`), so no tests were written, and that the
+  scope is `jira_scope_jql` in `.github/qa-agent.yml`.
 - If `run.json` has `"ask_for_docs": true`, ask once whether there are specs,
   Confluence pages or API docs to add under `docs:` in `.github/qa-agent.yml`.
 

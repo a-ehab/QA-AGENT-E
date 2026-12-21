@@ -85,7 +85,7 @@ jobs:
     permissions:
       contents: read
     outputs:
-      run: ${{ steps.decide.outputs.run }}
+      run: ${{ steps.scope.outputs.run || steps.decide.outputs.run }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -98,8 +98,10 @@ jobs:
           CONFIG_PATH: ${{ inputs.config_path }}
         run: |
           auto=false
+          scope=""
           if [ -f "$CONFIG_PATH" ]; then
             auto=$(yq '.auto_run_on_jira // false' "$CONFIG_PATH")
+            scope=$(yq '.jira_scope_jql // ""' "$CONFIG_PATH")
           fi
           case "$EVENT" in
             workflow_dispatch)
@@ -114,6 +116,66 @@ jobs:
               echo "::notice::Event '$EVENT' does not start QA agent runs" ;;
           esac
           echo "run=$run" >> "$GITHUB_OUTPUT"
+          if [ "$run" = "true" ] && [ -n "$scope" ]; then echo "check_scope=true" >> "$GITHUB_OUTPUT"; fi
+
+      # Optional scope: jira_scope_jql in the config limits which tickets this repo's
+      # agent accepts (a board, component, label or epic). Others are skipped politely.
+      - name: Check out QA agent kit
+        if: steps.decide.outputs.check_scope == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.agent_repo }}
+          ref: ${{ inputs.agent_ref }}
+          path: .qa-agent-kit
+          sparse-checkout: scripts/jira.py
+          sparse-checkout-cone-mode: false
+          token: ${{ secrets.AGENT_REPO_TOKEN || github.token }}
+          persist-credentials: false
+      - name: Check the ticket is in scope
+        id: scope
+        if: steps.decide.outputs.check_scope == 'true'
+        env:
+          KEY: ${{ inputs.issue_key }}
+          CONFIG_PATH: ${{ inputs.config_path }}
+          JIRA_BASE_URL: ${{ secrets.JIRA_BASE_URL }}
+          JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
+          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [[ ! "$KEY" =~ ^[A-Z][A-Z0-9_]+-[0-9]+$ ]]; then
+            echo "::error::'$KEY' is not a valid Jira issue key (expected e.g. QA-123)"
+            exit 1
+          fi
+          scope=$(yq '.jira_scope_jql // ""' "$CONFIG_PATH")
+          name=$(yq '.jira_scope_name // ""' "$CONFIG_PATH")
+          [ -n "$name" ] || name="$scope"
+          answer=$(python3 .qa-agent-kit/scripts/jira.py in-scope "$KEY" --jql "$scope")
+          if [ "$answer" = "yes" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "run=false" >> "$GITHUB_OUTPUT"
+          msg="QA agent skipped $KEY: it is outside the scope this repository's QA agent works on ($name)."
+          echo "::notice::$msg"
+          echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$(yq '.jira_scope_comment // true' "$CONFIG_PATH")" = "true" ]; then
+            printf '%s\n\nNo tests were written. If this ticket should be covered, add it to the scope (jira_scope_jql in %s of %s) and start the run again.\n' \
+              "$msg" "$CONFIG_PATH" "$GITHUB_REPOSITORY" > /tmp/skip.md
+            python3 .qa-agent-kit/scripts/jira.py comment "$KEY" --body-file /tmp/skip.md \
+              || echo "::warning::Could not comment on $KEY"
+          fi
+          mkdir -p /tmp/qa-result
+          jq -n --arg key "$KEY" --arg run "$RUN_URL" --arg jira "${JIRA_BASE_URL%/}/browse/$KEY" --arg scope "$name" \
+            '{issue_key:$key, status:"out_of_scope", scope:$scope, pr_url:"", allure_url:"", run_url:$run, jira_url:$jira}' \
+            > /tmp/qa-result/run.json
+          echo "$msg" > /tmp/qa-result/summary.md
+      - name: Upload skip result
+        if: steps.scope.outputs.run == 'false'
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-agent-result-${{ inputs.issue_key }}
+          path: /tmp/qa-result
+          retention-days: 30
 
   qa-agent:
     needs: gate
@@ -187,6 +249,14 @@ jobs:
             "recording_max_mb": 20,
             "allure_pages": false,
             "auto_run_on_jira": false,
+            "jira_scope_jql": "",
+            "jira_scope_name": "",
+            "jira_scope_comment": true,
+            "android_emulator": false,
+            "android_build_command": "",
+            "android_apk_path": "",
+            "android_api_level": 34,
+            "android_java_version": "17",
             "knowledge_base": true,
             "kb_skills_dir": ".claude/skills",
             "docs": [],
@@ -234,6 +304,8 @@ jobs:
             echo "chaos_engine=$(jq -r '.chaos_engine' "$OUT/config.json")"
             echo "allure_pages=$(jq -r '.allure_pages' "$OUT/config.json")"
             echo "knowledge_base=$(jq -r '.knowledge_base' "$OUT/config.json")"
+            echo "android_emulator=$(jq -r '.android_emulator' "$OUT/config.json")"
+            echo "android_java=$(jq -r '.android_java_version' "$OUT/config.json")"
             shaft=$(jq -r '.shaft_mcp' "$OUT/config.json")
             if [ "$shaft" = "auto" ]; then
               # On when the repo depends on SHAFT Engine.
@@ -287,6 +359,68 @@ jobs:
             echo "Running setup: $cmd"
             bash -euo pipefail -c "$cmd"
           fi
+
+      # ---- Optional: Android emulator for mobile UI tests (android_emulator: true) ----
+      - name: Set up Java for the Android build
+        if: steps.cfg.outputs.android_emulator == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ steps.cfg.outputs.android_java }}
+
+      - name: Build the Android app and start an emulator
+        id: android
+        if: steps.cfg.outputs.android_emulator == 'true'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          build=$(jq -r '.android_build_command' "$OUT/config.json")
+          apk_glob=$(jq -r '.android_apk_path' "$OUT/config.json")
+          api=$(jq -r '.android_api_level' "$OUT/config.json")
+          if [ -z "$build" ] || [ -z "$apk_glob" ]; then
+            echo "::warning::android_emulator is on but android_build_command or android_apk_path is empty"
+            exit 1
+          fi
+          echo "Building the app: $build"
+          bash -euo pipefail -c "$build"
+          apk=$(ls -1 $apk_glob 2>/dev/null | head -n 1 || true)
+          if [ -z "$apk" ]; then echo "::warning::No APK found at $apk_glob"; exit 1; fi
+
+          # Hardware acceleration for the emulator on GitHub's Linux runners.
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+
+          sdk="$ANDROID_HOME/cmdline-tools/latest/bin"
+          img="system-images;android-${api};google_apis;x86_64"
+          yes | "$sdk/sdkmanager" --licenses >/dev/null || true
+          "$sdk/sdkmanager" --install emulator platform-tools "$img" >/dev/null
+          echo no | "$sdk/avdmanager" create avd -n qa -k "$img" -d pixel_6 --force
+          nohup "$ANDROID_HOME/emulator/emulator" -avd qa -no-window -no-audio -no-boot-anim \
+            -gpu swiftshader_indirect -no-snapshot -camera-back none > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          adb="$ANDROID_HOME/platform-tools/adb"
+          "$adb" wait-for-device
+          for i in $(seq 1 120); do
+            [ "$("$adb" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && break
+            sleep 5
+          done
+          [ "$("$adb" shell getprop sys.boot_completed | tr -d '\r')" = "1" ] || { echo "::warning::Emulator did not boot"; exit 1; }
+          "$adb" shell settings put global window_animation_scale 0
+          "$adb" shell settings put global transition_animation_scale 0
+          "$adb" shell settings put global animator_duration_scale 0
+          "$adb" install -r "$apk"
+
+          curl -fsSL "https://get.maestro.mobile.dev" | bash
+          echo "$HOME/.maestro/bin" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          {
+            echo "ANDROID_EMULATOR_ACTIVE=1"
+            echo "ANDROID_APK=$apk"
+          } >> "$GITHUB_ENV"
+          echo "Emulator ready with $apk installed"
+
+      - name: Emulator not available
+        if: steps.cfg.outputs.android_emulator == 'true' && steps.android.outcome != 'success'
+        run: echo "::warning::The Android emulator could not be started; mobile UI tests will be written but not run. See the previous step's log."
 
       - name: Fetch Jira story
         env:
@@ -456,6 +590,7 @@ jobs:
             5. ChaosEngine active in this run: ${{ env.CHAOS_ENGINE_ACTIVE == '1' && 'yes. Follow the playbook section "Working with ChaosEngine".' || 'no.' }}
             6. shaft-mcp live recording available: ${{ env.SHAFT_MCP_ACTIVE == '1' && 'yes. Follow the playbook section "Live recording with shaft-mcp".' || 'no.' }}
             7. Knowledge base: mode "${{ env.KB_MODE || 'off' }}", skills in "${{ env.KB_DIR }}", sources hash "${{ env.KB_SOURCES_HASH }}". Follow the playbook section "Knowledge base" before step 1 of the playbook.
+            8. Android emulator with the app installed: ${{ env.ANDROID_EMULATOR_ACTIVE == '1' && format('yes ({0}). Follow the playbook section "Mobile UI tests on the Android emulator".', env.ANDROID_APK) || (steps.cfg.outputs.android_emulator == 'true' && 'no, it failed to start. Write mobile UI flows but mark them not run.' || 'no.') }}
           claude_args: >-
             --model ${{ steps.cfg.outputs.model }}
             --max-turns ${{ steps.cfg.outputs.max_turns }}

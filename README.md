@@ -70,6 +70,25 @@ Set `auto_run_on_jira: true` in `.github/qa-agent.yml` to let Jira start runs
 automatically, for example when a ticket is assigned to the QA agent's Jira
 user ([docs/jira-automation.md](docs/jira-automation.md)).
 
+### Limit the agent to one board or part of the product
+
+Set `jira_scope_jql` in `.github/qa-agent.yml` to the tickets this repo's agent
+should work on: a board's saved filter (`filter = 10042`), a component, labels
+or an epic. Before any work starts, the run checks the ticket against it. A
+ticket outside the scope is skipped: no tests, a short comment on the ticket
+(`jira_scope_comment`), and a run result with status `out_of_scope` that chat
+reports back. Point `kb_jira_jql` at the same filter so the knowledge base
+learns from the same tickets.
+
+### Mobile apps on an Android emulator
+
+Set `android_emulator: true` with `android_build_command` and
+`android_apk_path`. The run builds the app, starts an Android emulator on the
+GitHub runner, installs the app and Maestro, and the agent runs its Maestro
+flows there with a screen recording per test (attached to the Jira ticket). If
+the emulator can't start, the run carries on and marks those tests "not run".
+It adds 20 to 30 minutes, so raise `timeout_minutes` in the caller to about 90.
+
 ## Set up a repository (about 15 minutes)
 
 1. **Publish this kit** as a GitHub repository, for example `a-ehab/QA-AGENT-E`.
