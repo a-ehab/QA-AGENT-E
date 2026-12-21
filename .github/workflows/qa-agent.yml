@@ -259,6 +259,8 @@ jobs:
             "android_apk_path": "",
             "android_api_level": 34,
             "android_java_version": "17",
+            "cache": true,
+            "cache_lockfiles": "",
             "knowledge_base": true,
             "kb_skills_dir": ".claude/skills",
             "docs": [],
@@ -308,6 +310,12 @@ jobs:
             echo "knowledge_base=$(jq -r '.knowledge_base' "$OUT/config.json")"
             echo "android_emulator=$(jq -r '.android_emulator' "$OUT/config.json")"
             echo "android_java=$(jq -r '.android_java_version' "$OUT/config.json")"
+            echo "cache=$(jq -r '.cache' "$OUT/config.json")"
+            ce_ver=$(jq -r '.chaos_engine_version' "$OUT/config.json")
+            # A pinned ChaosEngine version is cached until the pin changes;
+            # "latest" is refreshed once a week (ISO week).
+            echo "ce_cache_key=chaos-engine-${RUNNER_OS}-${ce_ver:-latest-$(date -u +%G-%V)}"
+            echo "week=$(date -u +%G-%V)"
             shaft=$(jq -r '.shaft_mcp' "$OUT/config.json")
             if [ "$shaft" = "auto" ]; then
               # On when the repo depends on SHAFT Engine.
@@ -354,6 +362,39 @@ jobs:
             done <<< "$TEST_ENV"
           fi
 
+      # ---- Caches (cache: true). Restored before the slow installs, saved right after
+      # them, so a later failure in the run does not lose them. Works on self-hosted
+      # runners too; set cache: false there if the machine keeps its own disk. ----
+      - name: Work out the dependency cache key
+        id: depkey
+        if: steps.cfg.outputs.cache == 'true'
+        run: |
+          # Hash every lockfile/build file in the repo (or the cache_lockfiles globs).
+          globs=$(jq -r '.cache_lockfiles' "$OUT/config.json")
+          if [ -z "$globs" ]; then
+            globs='package-lock.json yarn.lock pnpm-lock.yaml requirements*.txt poetry.lock Pipfile.lock pom.xml build.gradle build.gradle.kts settings.gradle* gradle-wrapper.properties libs.versions.toml'
+          fi
+          set -f
+          specs=()
+          for g in $globs; do specs+=(":(glob)**/$g"); done
+          h=$( { git ls-files -s -- "${specs[@]}"; jq -c '.setup_command' "$OUT/config.json"; } | sha256sum | cut -c1-20)
+          echo "key=deps-${RUNNER_OS}-${h}" >> "$GITHUB_OUTPUT"
+          echo "Dependency cache key: deps-${RUNNER_OS}-${h}"
+
+      - name: Restore dependency cache
+        id: depcache
+        if: steps.cfg.outputs.cache == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          # npm, Playwright browsers, pip, Maven. Gradle has its own cache per Android app.
+          path: |
+            ~/.npm
+            ~/.cache/ms-playwright
+            ~/.cache/pip
+            ~/.m2/repository
+          key: ${{ steps.depkey.outputs.key }}
+          restore-keys: deps-${{ runner.os }}-
+
       - name: Project setup
         run: |
           cmd=$(jq -r '.setup_command' "$OUT/config.json")
@@ -361,6 +402,18 @@ jobs:
             echo "Running setup: $cmd"
             bash -euo pipefail -c "$cmd"
           fi
+
+      - name: Save dependency cache
+        if: steps.cfg.outputs.cache == 'true' && steps.depcache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.npm
+            ~/.cache/ms-playwright
+            ~/.cache/pip
+            ~/.m2/repository
+          key: ${{ steps.depkey.outputs.key }}
 
       # ---- Optional: Android emulator for mobile UI tests (android_emulator: true) ----
       - name: Decide whether this ticket needs the Android emulator
@@ -384,10 +437,19 @@ jobs:
             jql=$(jq -r '.jql // ""' <<< "$app")
             if [ -z "$jql" ] || [ "$(python3 "$KIT/scripts/jira.py" in-scope "$ISSUE_KEY" --jql "$jql")" = "yes" ]; then
               need=true
+              # The APK is cached by a hash of the app's source files: source_paths
+              # (git pathspecs, ":(exclude)..." allowed) or the whole repo by default.
+              mapfile -t src < <(jq -r '.source_paths // [] | .[]' <<< "$app")
+              [ "${#src[@]}" -gt 0 ] || src=(.)
+              src_hash=$( { git ls-files -s -- "${src[@]}"; jq -c '[.build_command, .apk_path]' <<< "$app"; jq -r '.android_api_level' "$OUT/config.json"; } | sha256sum | cut -c1-20)
+              safe=$(tr -c 'A-Za-z0-9_-' '-' <<< "$name" | sed 's/-*$//')
               {
                 echo "app=$name"
                 echo "build=$(jq -r '.build_command // ""' <<< "$app")"
                 echo "apk=$(jq -r '.apk_path // ""' <<< "$app")"
+                echo "apk_key=apk-${RUNNER_OS}-${safe}-${src_hash}"
+                echo "gradle_key=gradle-${RUNNER_OS}-${safe}-$( { git ls-files -s -- ':(glob)**/package-lock.json' ':(glob)**/*.gradle' ':(glob)**/*.gradle.kts' ':(glob)**/gradle-wrapper.properties'; } | sha256sum | cut -c1-20)"
+                echo "gradle_prefix=gradle-${RUNNER_OS}-${safe}-"
               } >> "$GITHUB_OUTPUT"
               echo "::notice::$ISSUE_KEY needs the Android app '$name' on an emulator"
               break
@@ -397,48 +459,131 @@ jobs:
             echo "::notice::$ISSUE_KEY matches no Android app; no emulator for this run"
           fi
           echo "need=$need" >> "$GITHUB_OUTPUT"
+          api=$(jq -r '.android_api_level' "$OUT/config.json")
+          {
+            echo "api=$api"
+            echo "sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}"
+            echo "avd_key=avd-${RUNNER_OS}-api${api}-google_apis-x86_64-pixel_6-v1"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Restore cached app build (APK)
+        id: apkcache
+        if: steps.emu.outputs.need == 'true' && steps.cfg.outputs.cache == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/apk-cache
+          key: ${{ steps.emu.outputs.apk_key }}
 
       - name: Set up Java for the Android build
+        # Needed for the build and for Maestro, so it runs on a cached APK too.
         if: steps.emu.outputs.need == 'true'
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: ${{ steps.cfg.outputs.android_java }}
 
-      - name: Build the Android app and start an emulator
-        id: android
+      - name: Restore Gradle cache
+        id: gradlecache
+        if: steps.emu.outputs.need == 'true' && steps.cfg.outputs.cache == 'true' && steps.apkcache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ steps.emu.outputs.gradle_key }}
+          restore-keys: ${{ steps.emu.outputs.gradle_prefix }}
+
+      - name: Build the Android app
+        id: apk
         if: steps.emu.outputs.need == 'true'
         continue-on-error: true
         env:
           APP_NAME: ${{ steps.emu.outputs.app }}
           APP_BUILD: ${{ steps.emu.outputs.build }}
           APP_APK: ${{ steps.emu.outputs.apk }}
+          APK_HIT: ${{ steps.apkcache.outputs.cache-hit }}
         run: |
           set -euo pipefail
-          build="$APP_BUILD"
-          apk_glob="$APP_APK"
-          api=$(jq -r '.android_api_level' "$OUT/config.json")
-          if [ -z "$build" ] || [ -z "$apk_glob" ]; then
-            echo "::warning::Android app '$APP_NAME' has no build command or APK path"
-            exit 1
+          cache_dir="$RUNNER_TEMP/apk-cache"
+          if [ "$APK_HIT" = "true" ] && [ -f "$cache_dir/app.apk" ]; then
+            echo "Using the cached APK for '$APP_NAME' (app sources unchanged); build skipped"
+          else
+            if [ -z "$APP_BUILD" ] || [ -z "$APP_APK" ]; then
+              echo "::warning::Android app '$APP_NAME' has no build command or APK path"
+              exit 1
+            fi
+            echo "Building the app: $APP_BUILD"
+            bash -euo pipefail -c "$APP_BUILD"
+            apk=$(ls -1 $APP_APK 2>/dev/null | head -n 1 || true)
+            if [ -z "$apk" ]; then echo "::warning::No APK found at $APP_APK"; exit 1; fi
+            mkdir -p "$cache_dir"
+            cp "$apk" "$cache_dir/app.apk"
+            echo "built=true" >> "$GITHUB_OUTPUT"
           fi
-          echo "Building the app: $build"
-          bash -euo pipefail -c "$build"
-          apk=$(ls -1 $apk_glob 2>/dev/null | head -n 1 || true)
-          if [ -z "$apk" ]; then echo "::warning::No APK found at $apk_glob"; exit 1; fi
+          echo "path=$cache_dir/app.apk" >> "$GITHUB_OUTPUT"
 
-          # Hardware acceleration for the emulator on GitHub's Linux runners.
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
-          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Save app build (APK) cache
+        if: steps.apk.outputs.built == 'true' && steps.cfg.outputs.cache == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/apk-cache
+          key: ${{ steps.emu.outputs.apk_key }}
 
-          sdk="$ANDROID_HOME/cmdline-tools/latest/bin"
-          img="system-images;android-${api};google_apis;x86_64"
-          yes | "$sdk/sdkmanager" --licenses >/dev/null || true
-          "$sdk/sdkmanager" --install emulator platform-tools "$img" >/dev/null
-          echo no | "$sdk/avdmanager" create avd -n qa -k "$img" -d pixel_6 --force
-          nohup "$ANDROID_HOME/emulator/emulator" -avd qa -no-window -no-audio -no-boot-anim \
-            -gpu swiftshader_indirect -no-snapshot -camera-back none > "$RUNNER_TEMP/emulator.log" 2>&1 &
-          adb="$ANDROID_HOME/platform-tools/adb"
+      - name: Save Gradle cache
+        if: steps.apk.outputs.built == 'true' && steps.cfg.outputs.cache == 'true' && steps.gradlecache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ steps.emu.outputs.gradle_key }}
+
+      - name: Restore emulator image and snapshot
+        id: avdcache
+        if: steps.apk.outcome == 'success' && steps.cfg.outputs.cache == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.android/avd
+            ~/.android/adbkey
+            ~/.android/adbkey.pub
+            ${{ steps.emu.outputs.sdk }}/system-images/android-${{ steps.emu.outputs.api }}
+          key: ${{ steps.emu.outputs.avd_key }}
+
+      - name: Enable KVM
+        if: steps.apk.outcome == 'success'
+        continue-on-error: true
+        run: |
+          # Hardware acceleration for the emulator. GitHub's Linux runners need a udev
+          # rule; a self-hosted machine (or WSL2 with nested virtualisation) that already
+          # gives this user /dev/kvm is left alone.
+          if [ -e /dev/kvm ] && [ ! -w /dev/kvm ] && command -v sudo >/dev/null; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+            sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          fi
+          [ -w /dev/kvm ] || echo "::warning::/dev/kvm is not available; the emulator will be very slow or fail"
+
+      - name: Create the emulator and its boot snapshot
+        id: avd
+        if: steps.apk.outcome == 'success' && steps.avdcache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        env:
+          SDK: ${{ steps.emu.outputs.sdk }}
+          API: ${{ steps.emu.outputs.api }}
+        run: |
+          # First run only (or when api level changes): download the system image,
+          # cold boot once, then shut down so the emulator saves a quick-boot snapshot.
+          set -euo pipefail
+          tools="$SDK/cmdline-tools/latest/bin"
+          img="system-images;android-${API};google_apis;x86_64"
+          yes | "$tools/sdkmanager" --licenses >/dev/null || true
+          "$tools/sdkmanager" --install emulator platform-tools "$img" >/dev/null
+          echo no | "$tools/avdmanager" create avd -n qa -k "$img" -d pixel_6 --force
+          adb="$SDK/platform-tools/adb"
+          nohup "$SDK/emulator/emulator" -avd qa -no-window -no-audio -no-boot-anim \
+            -gpu swiftshader_indirect -camera-back none > "$RUNNER_TEMP/emulator-first.log" 2>&1 &
           "$adb" wait-for-device
           for i in $(seq 1 120); do
             [ "$("$adb" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && break
@@ -448,17 +593,79 @@ jobs:
           "$adb" shell settings put global window_animation_scale 0
           "$adb" shell settings put global transition_animation_scale 0
           "$adb" shell settings put global animator_duration_scale 0
-          "$adb" install -r "$apk"
+          sleep 20
+          "$adb" emu kill || true
+          for i in $(seq 1 60); do pgrep -f "qemu-system.*-avd qa" >/dev/null || pgrep -f "emulator.*-avd qa" >/dev/null || break; sleep 2; done
+          ls -la "$HOME/.android/avd/qa.avd/snapshots" 2>/dev/null || echo "::notice::No snapshot folder; the next boot will be a cold boot"
 
-          curl -fsSL "https://get.maestro.mobile.dev" | bash
+      - name: Save emulator image and snapshot
+        if: steps.avd.outcome == 'success' && steps.cfg.outputs.cache == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.android/avd
+            ~/.android/adbkey
+            ~/.android/adbkey.pub
+            ${{ steps.emu.outputs.sdk }}/system-images/android-${{ steps.emu.outputs.api }}
+          key: ${{ steps.emu.outputs.avd_key }}
+
+      - name: Restore Maestro
+        id: maestrocache
+        if: steps.apk.outcome == 'success' && steps.cfg.outputs.cache == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.maestro
+          key: maestro-${{ runner.os }}-${{ steps.cfg.outputs.week }}
+          restore-keys: maestro-${{ runner.os }}-
+
+      - name: Start the emulator and install the app
+        id: android
+        if: steps.apk.outcome == 'success' && (steps.avdcache.outputs.cache-hit == 'true' || steps.avd.outcome == 'success')
+        continue-on-error: true
+        env:
+          SDK: ${{ steps.emu.outputs.sdk }}
+          API: ${{ steps.emu.outputs.api }}
+          APK: ${{ steps.apk.outputs.path }}
+          APP_NAME: ${{ steps.emu.outputs.app }}
+        run: |
+          set -euo pipefail
+          adb="$SDK/platform-tools/adb"
+          # Boot from the quick-boot snapshot; -no-snapshot-save keeps the cached one clean.
+          nohup "$SDK/emulator/emulator" -avd qa -no-window -no-audio -no-boot-anim \
+            -gpu swiftshader_indirect -no-snapshot-save -camera-back none > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          "$adb" wait-for-device
+          for i in $(seq 1 120); do
+            [ "$("$adb" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && break
+            sleep 5
+          done
+          [ "$("$adb" shell getprop sys.boot_completed | tr -d '\r')" = "1" ] || { echo "::warning::Emulator did not boot"; tail -50 "$RUNNER_TEMP/emulator.log"; exit 1; }
+          grep -iE "snapshot|cold boot" "$RUNNER_TEMP/emulator.log" | tail -3 || true
+          "$adb" shell settings put global window_animation_scale 0
+          "$adb" shell settings put global transition_animation_scale 0
+          "$adb" shell settings put global animator_duration_scale 0
+          "$adb" install -r "$APK"
+
+          if [ ! -x "$HOME/.maestro/bin/maestro" ]; then
+            curl -fsSL "https://get.maestro.mobile.dev" | bash
+            echo "maestro_installed=true" >> "$GITHUB_OUTPUT"
+          fi
           echo "$HOME/.maestro/bin" >> "$GITHUB_PATH"
-          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          echo "$SDK/platform-tools" >> "$GITHUB_PATH"
           {
             echo "ANDROID_EMULATOR_ACTIVE=1"
-            echo "ANDROID_APK=$apk"
+            echo "ANDROID_APK=$APK"
             echo "ANDROID_APP=$APP_NAME"
           } >> "$GITHUB_ENV"
-          echo "Emulator ready with $apk installed"
+          echo "Emulator ready with $APP_NAME installed"
+
+      - name: Save Maestro
+        if: steps.android.outputs.maestro_installed == 'true' && steps.cfg.outputs.cache == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.maestro
+          key: maestro-${{ runner.os }}-${{ steps.cfg.outputs.week }}
 
       - name: Emulator not available
         if: steps.emu.outputs.need == 'true' && steps.android.outcome != 'success'
@@ -563,7 +770,22 @@ jobs:
           git ls-files --others --exclude-standard > "$RUNNER_TEMP/untracked-before.txt"
           printf '.chaos-engine-state/\n' >> .git/info/exclude
 
+      - name: Restore ChaosEngine cache
+        id: cecache
+        if: steps.cfg.outputs.chaos_engine == 'true' && steps.cfg.outputs.cache == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          # Its managed Python, JDK, tools and download cache. The project files it
+          # writes (.claude/, .chaos-engine-state/) are made fresh every run.
+          path: |
+            ~/.local/share/chaos-engine
+            ~/.cache/chaos-engine
+            ~/.cache/chaosengine
+            ~/.cache/uv
+          key: ${{ steps.cfg.outputs.ce_cache_key }}
+
       - name: Install ChaosEngine
+        id: ce
         if: steps.cfg.outputs.chaos_engine == 'true'
         run: |
           # ChaosEngine (https://github.com/AutomatestHQ/chaos-engine) gives Claude Code
@@ -578,11 +800,24 @@ jobs:
           curl -fsSL "https://raw.githubusercontent.com/AutomatestHQ/chaos-engine/main/install.sh" -o "$RUNNER_TEMP/ce-install.sh"
           if CI=1 bash "$RUNNER_TEMP/ce-install.sh" "${flags[@]}"; then
             echo "CHAOS_ENGINE_ACTIVE=1" >> "$GITHUB_ENV"
+            echo "ok=true" >> "$GITHUB_OUTPUT"
           else
             echo "::warning::ChaosEngine install failed; continuing without it"
             git reset -q --hard "$TOOL_BASE_SHA"
             git ls-files --others --exclude-standard | grep -vxF -f "$RUNNER_TEMP/untracked-before.txt" | while IFS= read -r f; do rm -f -- "$f"; done || true
           fi
+
+      - name: Save ChaosEngine cache
+        if: steps.ce.outputs.ok == 'true' && steps.cfg.outputs.cache == 'true' && steps.cecache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.local/share/chaos-engine
+            ~/.cache/chaos-engine
+            ~/.cache/chaosengine
+            ~/.cache/uv
+          key: ${{ steps.cfg.outputs.ce_cache_key }}
 
       - name: Install shaft-mcp (live recording)
         if: steps.cfg.outputs.shaft_mcp == 'true'

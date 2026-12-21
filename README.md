@@ -91,7 +91,27 @@ It adds 20 to 30 minutes, so raise `timeout_minutes` in the caller to about 90.
 In a repo that also gets web or API tickets, set `android_emulator_jql` (for
 example `labels = mobile`) so only mobile tickets pay for the emulator. With
 more than one app in the repo, list them under `android_apps` (name, jql,
-build_command, apk_path); the first app whose JQL matches the ticket is built.
+build_command, apk_path, optional source_paths); the first app whose JQL
+matches the ticket is built.
+
+## Caching (on by default)
+
+With `cache: true` the run keeps these between runs (GitHub Actions cache, so
+it works on self-hosted runners too):
+
+| What | Kept until |
+|---|---|
+| ChaosEngine runtime (Python, JDK, tools) | `chaos_engine_version` changes, or a week passes when it is unpinned |
+| npm, Playwright browsers, pip, Maven | a lockfile or `setup_command` changes (`cache_lockfiles` picks the files) |
+| Gradle | the app's lockfiles or Gradle files change |
+| Built APK, per app | a file under the app's `source_paths` changes (the whole repo when unset), so the build is skipped |
+| Emulator system image, AVD and boot snapshot | `android_api_level` changes; later runs boot from the snapshot instead of a cold boot |
+| Maestro | a week passes |
+
+The first run after a change fills the cache, so only the second run is
+faster. A repo has 10 GB of cache; the emulator snapshot is the largest entry
+(about 2 to 3 GB). Set `cache: false` on a self-hosted runner whose disk
+already keeps these files.
 
 ## Set up a repository (about 15 minutes)
 
