@@ -274,6 +274,10 @@ jobs:
             "android_apk_path": "",
             "android_api_level": 34,
             "android_java_version": "17",
+            "android_reverse_ports": [],
+            "test_focus": "balanced",
+            "e2e_label": "e2e",
+            "api_only_label": "api-only",
             "cache": true,
             "node_version": "",
             "default_engine_name": "",
@@ -450,6 +454,13 @@ jobs:
           if [ "$need" = "false" ]; then
             echo "::notice::$ISSUE_KEY matches no Android app; no emulator for this run"
           fi
+          # A ticket labelled api_only_label gets no UI tests, so no emulator either.
+          apionly=$(jq -r '.api_only_label // ""' "$OUT/config.json" | tr '[:upper:]' '[:lower:]')
+          if [ "$need" = "true" ] && [ -n "$apionly" ] \
+             && sed -n 's/^- \*\*Labels:\*\* //p' "$OUT/story.md" | tr '[:upper:]' '[:lower:]' | tr ',' '\n' | sed 's/^ *//;s/ *$//' | grep -qxF "$apionly"; then
+            need=false
+            echo "::notice::$ISSUE_KEY is labelled $apionly; no emulator for this run"
+          fi
           echo "need=$need" >> "$GITHUB_OUTPUT"
           api=$(jq -r '.android_api_level' "$OUT/config.json")
           {
@@ -500,13 +511,26 @@ jobs:
             name=$(jq -r '.default_engine_name' "$cfg")
             allure=$(jq -r '.allure_results_dir' "$cfg")
           fi
+          # Test focus: e2e = UI tickets are tested mostly through the screens;
+          # balanced = the agent picks the mix. Labels override the repo default.
+          focus=$(jq -r '.test_focus // "balanced"' "$cfg" | tr '[:upper:]' '[:lower:]')
+          has_label() { [ -n "$1" ] && tr ',' '\n' <<< "$labels" | sed 's/^ *//;s/ *$//' | grep -qxF "$(tr '[:upper:]' '[:lower:]' <<< "$1")"; }
+          if has_label "$(jq -r '.api_only_label // ""' "$cfg")"; then focus=api
+          elif has_label "$(jq -r '.e2e_label // ""' "$cfg")"; then focus=e2e
+          fi
+          case "$focus" in e2e|api|balanced) ;; *) echo "::warning::Unknown test_focus '$focus'; using balanced"; focus=balanced ;; esac
+          case "$focus" in
+            e2e) name="${name:+$name · }E2E first" ;;
+            api) name="${name:+$name · }API only" ;;
+          esac
           {
+            echo "focus=$focus"
             echo "engine=$engine"
             echo "name=$name"
             echo "dir=$dir"
             echo "allure_dir=$allure"
           } >> "$GITHUB_OUTPUT"
-          echo "::notice::Test engine for $ISSUE_KEY: ${name:-$engine}"
+          echo "::notice::Test engine for $ISSUE_KEY: ${name:-$engine} (focus: $focus)"
 
       - name: Announce the run on Slack
         id: slackstart
@@ -842,6 +866,10 @@ jobs:
           "$adb" shell settings put global transition_animation_scale 0
           "$adb" shell settings put global animator_duration_scale 0
           "$adb" install -r "$APK"
+          # Let the app reach services started on the runner (e.g. a test backend) at localhost.
+          for port in $(jq -r '.android_reverse_ports[]? // empty' "$OUT/config.json"); do
+            "$adb" reverse "tcp:$port" "tcp:$port" && echo "Emulator localhost:$port -> runner localhost:$port"
+          done
 
           if [ ! -x "$HOME/.maestro/bin/maestro" ]; then
             curl -fsSL "https://get.maestro.mobile.dev" | bash
@@ -1061,6 +1089,7 @@ jobs:
             7. Knowledge base: mode "${{ env.KB_MODE || 'off' }}", skills in "${{ env.KB_DIR }}", sources hash "${{ env.KB_SOURCES_HASH }}". Follow the playbook section "Knowledge base" before step 1 of the playbook.
             8. Android emulator with the app installed: ${{ env.ANDROID_EMULATOR_ACTIVE == '1' && format('yes, app "{0}" ({1}). Follow the playbook section "Mobile UI tests on the Android emulator".', env.ANDROID_APP, env.ANDROID_APK) || (steps.emu.outputs.need == 'true' && 'no, it failed to start. Write mobile UI flows but mark them not run.' || 'no.') }}
             9. Test engine: ${{ steps.engine.outputs.engine == 'shaft' && format('SHAFT Engine. Write every new test as a Java + TestNG SHAFT test in "{0}" and follow the playbook section "SHAFT engine". Do not add tests in the other frameworks.', steps.engine.outputs.dir || '.') || 'the repository''s usual test tools. Do not use SHAFT unless the repository already does.' }}
+            10. Test focus: ${{ steps.engine.outputs.focus == 'e2e' && 'E2E first. Follow the playbook section "E2E-first focus".' || (steps.engine.outputs.focus == 'api' && 'API only (the ticket is labelled for API tests): write API and unit tests, no UI tests.' || 'balanced: pick the mix of test levels the story needs.') }}
           claude_args: >-
             --model ${{ steps.cfg.outputs.model }}
             --max-turns ${{ steps.cfg.outputs.max_turns }}

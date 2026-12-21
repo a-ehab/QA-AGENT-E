@@ -55,6 +55,14 @@ android_apk_path: ""          # e.g. android/app/build/outputs/apk/debug/*.apk
 # Several apps in one repo: list them instead; the first whose JQL matches the
 # ticket is built and installed. Tickets matching none get no emulator.
 android_apps: []
+android_reverse_ports: []      # e.g. [3100]: the emulator's localhost:3100 reaches a test backend started on the runner
+
+# Test focus. e2e = tickets with a UI are tested mostly through the screens against a real
+# backend (API calls only for setup and checks); balanced = the agent picks the mix.
+# Ticket labels override it: e2e_label forces E2E first, api_only_label forces API/unit tests only.
+test_focus: balanced
+e2e_label: e2e
+api_only_label: api-only
 #  - name: customer app
 #    jql: "labels = customer-app"
 #    build_command: "cd customer && npm ci && npx expo prebuild -p android --no-install && cd android && ./gradlew assembleDebug -PreactNativeArchitectures=x86_64"
