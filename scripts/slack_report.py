@@ -157,6 +157,128 @@ def upload(paths: list[tuple[str, str]], channel_id: str, thread_ts: str, commen
     return len(ids)
 
 
+def fmt_secs(x) -> str:
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return ""
+    if v < 60:
+        return f"{v:.1f}s"
+    m, sec = divmod(int(round(v)), 60)
+    return f"{m}m {sec}s" if m < 60 else f"{m // 60}h {m % 60}m"
+
+
+def local_time(tz: str) -> str:
+    try:
+        from zoneinfo import ZoneInfo
+        from datetime import datetime
+        now = datetime.now(ZoneInfo(tz))
+        city = tz.split("/")[-1].replace("_", " ")
+        return f"{now:%d/%m/%Y, %H:%M:%S} ({city})"
+    except Exception:  # unknown zone or no tzdata
+        from datetime import datetime, timezone
+        return f"{datetime.now(timezone.utc):%d/%m/%Y, %H:%M:%S} (UTC)"
+
+
+def device_of(t: dict) -> str:
+    if t.get("device"):
+        return str(t["device"])
+    kind = str(t.get("type") or "").lower()
+    if os.environ.get("ANDROID_EMULATOR_ACTIVE") == "1" and any(
+            str(e).lower().endswith((".mp4", ".mov")) for e in t.get("evidence") or []):
+        return "android-emulator"
+    if "api" in kind or "integration" in kind:
+        return "api"
+    if "unit" in kind:
+        return "node"
+    if "ui" in kind or "e2e" in kind:
+        return "chromium-desktop"
+    return kind or "-"
+
+
+def details_of(t: dict) -> str:
+    """The 📝 line: the agent's key details (accounts, data, ids), else its notes."""
+    parts = []
+    det = t.get("details")
+    if isinstance(det, dict):
+        parts = [f"{k}: {v}" for k, v in det.items() if str(v).strip()]
+    elif isinstance(det, list):
+        parts = [str(x) for x in det if str(x).strip()]
+    elif det:
+        parts = [str(det)]
+    status = str(t.get("status") or "").lower()
+    if t.get("notes"):
+        parts.append(f"Note: {t['notes']}")
+    if status in ("failed", "broken") and t.get("actual") and not t.get("notes"):
+        parts.append(f"Actual: {t['actual']}")
+    if t.get("defect_key"):
+        parts.append(f"Bug: {t['defect_key']}")
+    return "  •  ".join(esc(cut(p, 400)) for p in parts)
+
+
+def build_report(a, tests: list[dict], meta: dict, counts: dict, status: str) -> list[dict]:
+    ticket = f"<{a.jira_link}|{esc(a.issue)}>" if a.jira_link.startswith("https://") else esc(a.issue)
+    title = f"*{ticket} – {esc(meta['title'])}*" if meta["title"] else f"*{ticket}*"
+    n = len(tests)
+    bad = counts["failed"] + counts["broken"]
+    total_s = sum(float(t.get("duration_s") or 0) for t in tests if isinstance(t.get("duration_s"), (int, float)))
+    took = fmt_secs(total_s) if total_s else (fmt_secs(a.duration_s) if a.duration_s else "")
+    if status == "blocked":
+        line = "⏸️ *Not automated* • questions for the story owner"
+    elif n == 0:
+        line = "🔴 *No tests were produced*"
+    elif bad == 0 and counts["skipped"] == 0:
+        line = f"🟢 *All {n} passed*"
+    elif bad == 0:
+        line = f"🟡 *{counts['passed']} passed, {counts['skipped']} not run*"
+    else:
+        line = f"🔴 *{bad} failed, {counts['passed']} passed*"
+    line += f"  •  {n} tests" if n else ""
+    line += f"  •  {took}" if took else ""
+    trigger = f"_Trigger: {esc(a.reason or a.triggered_by or 'manual')} • {local_time(a.timezone)}_"
+    blocks: list[dict] = [{"type": "section", "text": {"type": "mrkdwn", "text": f"{title}\n\n{line}\n{trigger}"}}]
+
+    if tests:
+        blocks.append({"type": "divider"})
+        room = 44  # Slack allows 50 blocks per message
+        for t in tests[:room]:
+            st = str(t.get("status") or "").lower()
+            icon = {"passed": "✅", "failed": "❌", "broken": "❌", "skipped": "⏭️"}.get(st, "▫️")
+            head = f"{icon} *{esc(t.get('id') or '')} {esc(t.get('title') or '')}*"
+            dev = f"Device: `{esc(device_of(t))}`  •  {esc(st or '-')}"
+            if t.get("duration_s") is not None and fmt_secs(t.get("duration_s")):
+                dev += f"  •  {fmt_secs(t['duration_s'])}"
+            text = head + "\n" + dev
+            det = details_of(t)
+            if det:
+                text += "\n📝 " + det
+            blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": cut(text, 2900)}})
+        if n > room:
+            blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": f"…and {n - room} more tests in the full report"}]})
+    elif a.summary and os.path.isfile(a.summary):
+        with open(a.summary, encoding="utf-8") as fh:
+            summary = md_to_mrkdwn(fh.read())
+        if summary:
+            blocks.append({"type": "divider"})
+            blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": cut(summary, 2900)}})
+
+    links = []
+    if a.evidence_url.startswith("https://"):
+        links.append(f"🎥 <{a.evidence_url}|Videos & screenshots>")
+    if a.allure_url.startswith("https://"):
+        links.append(f"📊 <{a.allure_url}|Full HTML report>")
+    elif a.allure_file and os.path.isfile(a.allure_file):
+        links.append("📊 Full HTML report (file below)")
+    if a.pr.startswith("https://"):
+        links.append(f"🔀 <{a.pr}|Pull request>")
+    if a.run_url.startswith("https://"):
+        links.append(f"⚙️ <{a.run_url}|GitHub run>")
+    if links:
+        blocks.append({"type": "divider"})
+        blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": "   |   ".join(links)}]})
+    return blocks
+
+
 def test_types(labels: str, emulator: str, mapping_json: str) -> list[str]:
     """What will run, from the ticket's labels (slack_test_types maps label -> text)."""
     labels_l = [x.strip().lower() for x in labels.split(",") if x.strip()]
@@ -249,10 +371,13 @@ def main() -> None:
     ap.add_argument("--channel-id", default="", help="with --thread-ts: reply in the start message's thread")
     ap.add_argument("--thread-ts", default="")
     ap.add_argument("--start-state", default="", help="start message state file, to mark it finished")
+    ap.add_argument("--evidence-url", default="", help="where the videos and screenshots are (Jira ticket or run artifacts)")
+    ap.add_argument("--timezone", default="Africa/Cairo")
     a = ap.parse_args()
 
     tests = load_tests(a.tests) if a.tests else []
     meta = story_meta(a.story)
+    a.reason = reason(a.triggered_by, meta["assignee"]) if a.triggered_by else ""
     counts = {s: 0 for s in ("passed", "failed", "broken", "skipped")}
     for t in tests:
         s = str(t.get("status") or "").lower()
@@ -260,60 +385,7 @@ def main() -> None:
             counts[s] += 1
     status = a.status if a.status in HEADLINE else ("failed" if counts["failed"] + counts["broken"] else "passed")
 
-    ticket = f"<{a.jira_link}|{esc(a.issue)}>" if a.jira_link.startswith("https://") else esc(a.issue)
-    lines = [f"*{ticket}* {esc(meta['title'])}"]
-    extra = [x for x in (meta["type"] and f"Type: {esc(meta['type'])}",
-                         meta["parent"] and f"Parent: {esc(meta['parent'])}",
-                         meta["labels"] and f"Labels: {esc(meta['labels'])}") if x]
-    if extra:
-        lines.append(" · ".join(extra))
-
-    blocks: list[dict] = [
-        {"type": "header", "text": {"type": "plain_text", "text": f"QA agent · {a.issue} · {HEADLINE[status]}"[:150]}},
-        {"type": "section", "text": {"type": "mrkdwn", "text": "\n".join(lines)}},
-    ]
-    if status != "blocked":
-        fields = [
-            f"*Test cases generated*\n{len(tests)}",
-            f"*Passed*\n{counts['passed']}",
-            f"*Failed*\n{counts['failed'] + counts['broken']}",
-            f"*Not run / skipped*\n{counts['skipped']}",
-        ]
-        if a.duration_s:
-            fields.append(f"*Run time*\n{a.duration_s // 60} min {a.duration_s % 60} s")
-        if a.triggered_by:
-            fields.append(f"*Started by*\n{esc(a.triggered_by)}")
-        blocks.append({"type": "section", "fields": [{"type": "mrkdwn", "text": f} for f in fields]})
-
-    links = []
-    if a.pr.startswith("https://"):
-        links.append(f"<{a.pr}|Pull request>")
-    if a.allure_url.startswith("https://"):
-        links.append(f"<{a.allure_url}|Allure report>")
-    elif a.allure_file and os.path.isfile(a.allure_file):
-        links.append("Allure report: attached in the thread")
-    if a.run_url.startswith("https://"):
-        links.append(f"<{a.run_url}|Run log>")
-    if links:
-        blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": "  ·  ".join(links)}]})
-
-    bad = [t for t in tests if str(t.get("status") or "").lower() in ("failed", "broken")]
-    if bad:
-        rows = []
-        for t in bad[:10]:
-            note = t.get("notes") or t.get("actual") or ""
-            defect = f" (bug {esc(t['defect_key'])})" if t.get("defect_key") else ""
-            rows.append(f"• *{esc(t.get('id'))}* {esc(t.get('title'))}{defect}" + (f"\n    _{esc(cut(str(note), 300))}_" if note else ""))
-        if len(bad) > 10:
-            rows.append(f"…and {len(bad) - 10} more")
-        blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": cut("*Failing tests (possible bugs)*\n" + "\n".join(rows), 2900)}})
-
-    if a.summary and os.path.isfile(a.summary):
-        with open(a.summary, encoding="utf-8") as fh:
-            summary = md_to_mrkdwn(fh.read())
-        if summary:
-            blocks.append({"type": "divider"})
-            blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": cut("*Summary and notes*\n" + summary, 2900)}})
+    blocks = build_report(a, tests, meta, counts, status)
 
     fallback = f"QA agent {a.issue}: {HEADLINE[status]} ({counts['passed']}/{len(tests)} passed)"
     payload = {"channel": a.channel, "text": fallback, "blocks": blocks, "unfurl_links": False, "unfurl_media": False}

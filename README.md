@@ -108,11 +108,12 @@ When the run ends, the report is posted as a reply in that message's thread
 (also shown in the channel), and the start message is updated with the result.
 The report has:
 
-- the Jira ticket (link, title, type, parent, labels),
-- how many test cases were generated, and how many passed, failed or were skipped,
-- links to the pull request, the Allure report and the run log,
-- the failing tests with the agent's note on each (possible bugs),
-- the agent's summary and notes.
+- the ticket and title, then a status line (`🟢 All 14 passed • 14 tests • 12.3s`)
+  and who or what started it, with the time in `sheet_timezone`,
+- one block per test: ✅/❌, test ID and title, the device it ran on, result and
+  duration, and a 📝 line with key details (account, data, ids, notes on failures),
+- a links row: 🎥 Videos & screenshots (the Jira ticket, or the run's artifacts),
+  📊 Full HTML report, 🔀 Pull request, ⚙️ GitHub run.
 
 The single-file Allure report and each test's screenshots and recordings are
 uploaded as replies in that message's thread (failing tests first, at most

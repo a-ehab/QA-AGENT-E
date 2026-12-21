@@ -218,11 +218,17 @@ results table on the Jira ticket and the PR.
     "notes": "",
     "file": "tests/auth/remember-me.spec.ts",
     "allure_name": "exact test name as Allure shows it",
+    "device": "chromium-desktop | firefox-desktop | iphone-safari | android-emulator | api | node",
+    "details": {"Account": "admin@school.test", "Bus": "BUS-09", "Trip id": "T-1042"},
     "evidence": ["test-results/remember-me-chromium/video.webm"]
   }
 ]
 ```
 - `steps` are short, plain-language actions a manual tester could follow, 3 to 10 per test.
+- `device` is where the test ran (browser project, emulator, `api` for HTTP tests, `node` for unit tests).
+- `details` are the key facts a reader wants in the Slack report: the account or
+  role used, the main test data, ids created (trip, order, tracking number). Keep
+  it to 2 to 4 short entries, never passwords or tokens.
 - `evidence` holds repo-relative paths to that test's recording (video
   first, then trace, then screenshots). Leave it empty for API tests.
 - `allure_name` must match the Allure test name so the result can link to it.
