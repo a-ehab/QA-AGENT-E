@@ -8,6 +8,16 @@
 # a run automatically. See docs/jira-automation.md.
 auto_run_on_jira: false
 
+# ---- Ticket scope -------------------------------------------------------------
+# Limit which Jira tickets this repo's agent works on, e.g. one board, component,
+# label or epic. A ticket outside the scope is skipped: no tests, a short Jira
+# comment, and a run result with status "out_of_scope". Empty = every ticket.
+jira_scope_jql: ""            # e.g. 'project = SHOP AND component = "Mobile app"'
+                              #      'project = SHOP AND labels in (mobile, api-mobile)'
+                              #      'filter = 10042'   (the saved filter behind a board)
+jira_scope_name: ""           # short name shown in the skip message, e.g. "mobile app"
+jira_scope_comment: true      # comment on a skipped ticket so its owner knows why
+
 # ---- Knowledge base -----------------------------------------------------------
 # The agent keeps frontend-expert, backend-expert and api-expert skills in this repo.
 # First run: built from the code, recent Jira tickets and the docs below.
@@ -20,6 +30,7 @@ docs: []                      # links or repo paths, e.g.
                               #  - docs/api/openapi.yaml
                               #  - https://api.example.com/docs
 kb_jira_jql: ""               # tickets to learn from; empty = "project = <KEY> ORDER BY updated DESC"
+                              # (with a scope, use the same filter, e.g. "<scope> ORDER BY updated DESC")
 kb_jira_max: 50
 kb_source_repos: []           # app repos to read (owner/name) when tests live in a separate repo;
                               # needs QA_AGENT_GH_TOKEN with read access to them

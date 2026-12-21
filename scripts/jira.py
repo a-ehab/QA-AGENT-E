@@ -22,6 +22,8 @@ Commands:
       each test's recording to the issue and links it in the Result column.
   jira.py search --jql "project = QA ORDER BY updated DESC" --out tickets.md
       Saves recent tickets as Markdown (knowledge-base source).
+  jira.py in-scope KEY --jql "project = QA AND component = Web"
+      Prints "yes" when the issue matches the JQL, else "no" (ticket scope check).
   jira.py doc URL --out page.md
       Saves a documentation page as text. Confluence pages on the Jira site
       are read through the API with the Jira credentials; any other site is
@@ -405,6 +407,18 @@ def cmd_search(args) -> None:
     print(f"Saved {len(issues)} tickets to {args.out}")
 
 
+def cmd_in_scope(args) -> None:
+    """Print "yes" when the issue matches the scope JQL, else "no"."""
+    key = check_key(args.key)
+    q = {"jql": f"key = {key} AND ({args.jql})", "maxResults": "1", "fields": "summary"}
+    # Jira Cloud: /search/jql (new). Data Center: /search.
+    data = request("GET", "/rest/api/2/search/jql?" + urllib.parse.urlencode(q), soft=True)
+    if data is None:
+        data = request("GET", "/rest/api/2/search?" + urllib.parse.urlencode(q))
+    found = any(it.get("key") == key for it in (data or {}).get("issues", []))
+    print("yes" if found else "no")
+
+
 def _html_to_text(html: str) -> str:
     import html as htmllib
     html = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", "", html)
@@ -511,6 +525,10 @@ def main() -> None:
     se.add_argument("--ac-field", default="")
     se.add_argument("--out", required=True)
     se.set_defaults(fn=cmd_search)
+    sc = sub.add_parser("in-scope")
+    sc.add_argument("key")
+    sc.add_argument("--jql", required=True)
+    sc.set_defaults(fn=cmd_in_scope)
     d = sub.add_parser("doc")
     d.add_argument("url")
     d.add_argument("--out", required=True)

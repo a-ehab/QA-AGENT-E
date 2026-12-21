@@ -85,7 +85,7 @@ jobs:
     permissions:
       contents: read
     outputs:
-      run: ${{ steps.decide.outputs.run }}
+      run: ${{ steps.scope.outputs.run || steps.decide.outputs.run }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -98,8 +98,10 @@ jobs:
           CONFIG_PATH: ${{ inputs.config_path }}
         run: |
           auto=false
+          scope=""
           if [ -f "$CONFIG_PATH" ]; then
             auto=$(yq '.auto_run_on_jira // false' "$CONFIG_PATH")
+            scope=$(yq '.jira_scope_jql // ""' "$CONFIG_PATH")
           fi
           case "$EVENT" in
             workflow_dispatch)
@@ -114,6 +116,66 @@ jobs:
               echo "::notice::Event '$EVENT' does not start QA agent runs" ;;
           esac
           echo "run=$run" >> "$GITHUB_OUTPUT"
+          if [ "$run" = "true" ] && [ -n "$scope" ]; then echo "check_scope=true" >> "$GITHUB_OUTPUT"; fi
+
+      # Optional scope: jira_scope_jql in the config limits which tickets this repo's
+      # agent accepts (a board, component, label or epic). Others are skipped politely.
+      - name: Check out QA agent kit
+        if: steps.decide.outputs.check_scope == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.agent_repo }}
+          ref: ${{ inputs.agent_ref }}
+          path: .qa-agent-kit
+          sparse-checkout: scripts/jira.py
+          sparse-checkout-cone-mode: false
+          token: ${{ secrets.AGENT_REPO_TOKEN || github.token }}
+          persist-credentials: false
+      - name: Check the ticket is in scope
+        id: scope
+        if: steps.decide.outputs.check_scope == 'true'
+        env:
+          KEY: ${{ inputs.issue_key }}
+          CONFIG_PATH: ${{ inputs.config_path }}
+          JIRA_BASE_URL: ${{ secrets.JIRA_BASE_URL }}
+          JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
+          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [[ ! "$KEY" =~ ^[A-Z][A-Z0-9_]+-[0-9]+$ ]]; then
+            echo "::error::'$KEY' is not a valid Jira issue key (expected e.g. QA-123)"
+            exit 1
+          fi
+          scope=$(yq '.jira_scope_jql // ""' "$CONFIG_PATH")
+          name=$(yq '.jira_scope_name // ""' "$CONFIG_PATH")
+          [ -n "$name" ] || name="$scope"
+          answer=$(python3 .qa-agent-kit/scripts/jira.py in-scope "$KEY" --jql "$scope")
+          if [ "$answer" = "yes" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "run=false" >> "$GITHUB_OUTPUT"
+          msg="QA agent skipped $KEY: it is outside the scope this repository's QA agent works on ($name)."
+          echo "::notice::$msg"
+          echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$(yq '.jira_scope_comment // true' "$CONFIG_PATH")" = "true" ]; then
+            printf '%s\n\nNo tests were written. If this ticket should be covered, add it to the scope (jira_scope_jql in %s of %s) and start the run again.\n' \
+              "$msg" "$CONFIG_PATH" "$GITHUB_REPOSITORY" > /tmp/skip.md
+            python3 .qa-agent-kit/scripts/jira.py comment "$KEY" --body-file /tmp/skip.md \
+              || echo "::warning::Could not comment on $KEY"
+          fi
+          mkdir -p /tmp/qa-result
+          jq -n --arg key "$KEY" --arg run "$RUN_URL" --arg jira "${JIRA_BASE_URL%/}/browse/$KEY" --arg scope "$name" \
+            '{issue_key:$key, status:"out_of_scope", scope:$scope, pr_url:"", allure_url:"", run_url:$run, jira_url:$jira}' \
+            > /tmp/qa-result/run.json
+          echo "$msg" > /tmp/qa-result/summary.md
+      - name: Upload skip result
+        if: steps.scope.outputs.run == 'false'
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-agent-result-${{ inputs.issue_key }}
+          path: /tmp/qa-result
+          retention-days: 30
 
   qa-agent:
     needs: gate
@@ -187,6 +249,9 @@ jobs:
             "recording_max_mb": 20,
             "allure_pages": false,
             "auto_run_on_jira": false,
+            "jira_scope_jql": "",
+            "jira_scope_name": "",
+            "jira_scope_comment": true,
             "knowledge_base": true,
             "kb_skills_dir": ".claude/skills",
             "docs": [],

@@ -70,6 +70,16 @@ Set `auto_run_on_jira: true` in `.github/qa-agent.yml` to let Jira start runs
 automatically, for example when a ticket is assigned to the QA agent's Jira
 user ([docs/jira-automation.md](docs/jira-automation.md)).
 
+### Limit the agent to one board or part of the product
+
+Set `jira_scope_jql` in `.github/qa-agent.yml` to the tickets this repo's agent
+should work on: a board's saved filter (`filter = 10042`), a component, labels
+or an epic. Before any work starts, the run checks the ticket against it. A
+ticket outside the scope is skipped: no tests, a short comment on the ticket
+(`jira_scope_comment`), and a run result with status `out_of_scope` that chat
+reports back. Point `kb_jira_jql` at the same filter so the knowledge base
+learns from the same tickets.
+
 ## Set up a repository (about 15 minutes)
 
 1. **Publish this kit** as a GitHub repository, for example `a-ehab/QA-AGENT-E`.
