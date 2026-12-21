@@ -1264,6 +1264,13 @@ jobs:
                   --max-files "$(jq -r '.slack_max_files' "$cfg")" --max-mb "$(jq -r '.recording_max_mb' "$cfg")")
             if [ -n "${SLACK_THREAD_TS:-}" ]; then args+=(--channel-id "$SLACK_CHANNEL_ID" --thread-ts "$SLACK_THREAD_TS" --start-state "$RUNNER_TEMP/slack-thread.json"); fi
             if [ -f "$OUT/allure-report/index.html" ]; then args+=(--allure-file "$OUT/allure-report/index.html"); fi
+            # Recordings are attached to the Jira ticket, or else kept in the run's artifacts.
+            if [ "$(jq -r '.jira_attach_recordings' "$cfg")" = "true" ] && [ -n "${JIRA_LINK:-}" ]; then
+              args+=(--evidence-url "$JIRA_LINK")
+            else
+              args+=(--evidence-url "$RUN_URL#artifacts")
+            fi
+            args+=(--timezone "$(jq -r '.sheet_timezone' "$cfg")")
             if [ "$(jq -r '.slack_upload_evidence' "$cfg")" != "true" ]; then args+=(--no-evidence); fi
             python3 "$KIT/scripts/slack_report.py" "${args[@]}" || echo "::warning::Slack report failed"
           elif [ -n "$WEBHOOK" ]; then
