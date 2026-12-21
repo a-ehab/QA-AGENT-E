@@ -8,6 +8,23 @@
 # a run automatically. See docs/jira-automation.md.
 auto_run_on_jira: false
 
+# ---- Knowledge base -----------------------------------------------------------
+# The agent keeps frontend-expert, backend-expert and api-expert skills in this repo.
+# First run: built from the code, recent Jira tickets and the docs below.
+# Later runs: read first, refreshed when older than kb_refresh_days or when docs change.
+# Changes always come in the PR for review.
+knowledge_base: true
+kb_skills_dir: .claude/skills
+docs: []                      # links or repo paths, e.g.
+                              #  - https://your-site.atlassian.net/wiki/spaces/APP/pages/123456/Checkout+spec
+                              #  - docs/api/openapi.yaml
+                              #  - https://api.example.com/docs
+kb_jira_jql: ""               # tickets to learn from; empty = "project = <KEY> ORDER BY updated DESC"
+kb_jira_max: 50
+kb_source_repos: []           # app repos to read (owner/name) when tests live in a separate repo;
+                              # needs QA_AGENT_GH_TOKEN with read access to them
+kb_refresh_days: 30
+
 # ---- Tests ------------------------------------------------------------------
 framework_hint: ""            # playwright | cypress | selenium-java | shaft | pytest | rest-assured ... (empty = auto-detect)
 test_dir: ""                  # where new tests go, e.g. tests/e2e (empty = follow repo conventions)

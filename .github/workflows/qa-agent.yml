@@ -187,6 +187,13 @@ jobs:
             "recording_max_mb": 20,
             "allure_pages": false,
             "auto_run_on_jira": false,
+            "knowledge_base": true,
+            "kb_skills_dir": ".claude/skills",
+            "docs": [],
+            "kb_jira_jql": "",
+            "kb_jira_max": 50,
+            "kb_source_repos": [],
+            "kb_refresh_days": 30,
             "test_strategy_sheet_id": "",
             "environment": "QA",
             "sheet_timezone": "Africa/Cairo",
@@ -226,6 +233,7 @@ jobs:
             echo "allure_dir=$(jq -r '.allure_results_dir' "$OUT/config.json")"
             echo "chaos_engine=$(jq -r '.chaos_engine' "$OUT/config.json")"
             echo "allure_pages=$(jq -r '.allure_pages' "$OUT/config.json")"
+            echo "knowledge_base=$(jq -r '.knowledge_base' "$OUT/config.json")"
             shaft=$(jq -r '.shaft_mcp' "$OUT/config.json")
             if [ "$shaft" = "auto" ]; then
               # On when the repo depends on SHAFT Engine.
@@ -291,6 +299,74 @@ jobs:
             --out "$OUT/story.md"
           echo "JIRA_LINK=${JIRA_BASE_URL%/}/browse/$ISSUE_KEY" >> "$GITHUB_ENV"
           head -n 20 "$OUT/story.md"
+
+      - name: Gather knowledge-base sources
+        if: steps.cfg.outputs.knowledge_base == 'true'
+        env:
+          JIRA_BASE_URL: ${{ secrets.JIRA_BASE_URL }}
+          JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
+          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+        run: |
+          # The agent keeps frontend-expert, backend-expert and api-expert skills in the repo.
+          # Build them on the first run, refresh them when stale or when the docs list changes.
+          cfg="$OUT/config.json"
+          kb=$(jq -r '.kb_skills_dir' "$cfg")
+          kb=${kb%/}
+          case "$kb" in /*|*..*|.github*) echo "::error::kb_skills_dir must be a relative path outside .github"; exit 1 ;; esac
+          docs_hash=$(jq -c '[.docs, .kb_source_repos]' "$cfg" | sha256sum | cut -c1-16)
+          mode=use
+          for s in frontend-expert backend-expert api-expert; do
+            [ -f "$kb/$s/SKILL.md" ] || mode=build
+          done
+          if [ "$mode" = use ]; then
+            last=$(git log -1 --format=%ct -- "$kb/frontend-expert" "$kb/backend-expert" "$kb/api-expert" 2>/dev/null || echo 0)
+            age=$(( ( $(date +%s) - ${last:-0} ) / 86400 ))
+            old_hash=$(jq -r '.sources_hash // ""' "$kb/.qa-kb.json" 2>/dev/null || true)
+            if [ "$age" -ge "$(jq -r '.kb_refresh_days' "$cfg")" ] || [ "$old_hash" != "$docs_hash" ]; then mode=refresh; fi
+          fi
+          echo "Knowledge base: $mode"
+          {
+            echo "KB_MODE=$mode"
+            echo "KB_DIR=$kb"
+            echo "KB_SOURCES_HASH=$docs_hash"
+          } >> "$GITHUB_ENV"
+          mkdir -p "$OUT/kb/docs" "$OUT/kb/repos"
+          if [ "$mode" = use ]; then exit 0; fi
+
+          # 1. Recent Jira tickets in the same project.
+          jql=$(jq -r '.kb_jira_jql' "$cfg")
+          if [ -z "$jql" ]; then jql="project = ${ISSUE_KEY%-*} ORDER BY updated DESC"; fi
+          python3 "$KIT/scripts/jira.py" search --jql "$jql" --max "$(jq -r '.kb_jira_max' "$cfg")" \
+            --ac-field "$(jq -r '.jira_acceptance_criteria_field' "$cfg")" --out "$OUT/kb/jira-tickets.md" \
+            || echo "::warning::Could not read project tickets for the knowledge base"
+
+          # 2. Documentation: https links are fetched, repo paths are listed for the agent.
+          i=0
+          : > "$OUT/kb/docs-index.md"
+          while IFS= read -r d; do
+            [ -z "$d" ] && continue
+            i=$((i + 1))
+            case "$d" in
+              https://*)
+                if python3 "$KIT/scripts/jira.py" doc "$d" --out "$OUT/kb/docs/doc-$i.md"; then
+                  echo "- $d -> .qa-agent-out/kb/docs/doc-$i.md" >> "$OUT/kb/docs-index.md"
+                fi ;;
+              *)
+                if [ -e "$d" ]; then echo "- repo path: $d" >> "$OUT/kb/docs-index.md"
+                else echo "::warning::Documentation path not found: $d"; fi ;;
+            esac
+          done < <(jq -r '.docs[]?' "$cfg")
+          if [ "$(jq '.docs | length' "$cfg")" = "0" ]; then echo "DOCS_MISSING=1" >> "$GITHUB_ENV"; fi
+
+          # 3. Optional app repositories (read-only, shallow) when the tests live apart from the app.
+          while IFS= read -r r; do
+            [ -z "$r" ] && continue
+            if [[ ! "$r" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then echo "::warning::Skipping repo '$r'"; continue; fi
+            git clone -q --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/$r.git" "$OUT/kb/repos/${r//\//__}" \
+              || echo "::warning::Could not clone $r (does QA_AGENT_GH_TOKEN have read access?)"
+            rm -rf "$OUT/kb/repos/${r//\//__}/.git"
+          done < <(jq -r '.kb_source_repos[]?' "$cfg")
+          find "$OUT/kb" -maxdepth 3 | head -50
 
       - name: Read Test Strategy legend
         env:
@@ -379,6 +455,7 @@ jobs:
             4. Finish by writing .qa-agent-out/tests.json, .qa-agent-out/result.json and .qa-agent-out/summary.md.
             5. ChaosEngine active in this run: ${{ env.CHAOS_ENGINE_ACTIVE == '1' && 'yes. Follow the playbook section "Working with ChaosEngine".' || 'no.' }}
             6. shaft-mcp live recording available: ${{ env.SHAFT_MCP_ACTIVE == '1' && 'yes. Follow the playbook section "Live recording with shaft-mcp".' || 'no.' }}
+            7. Knowledge base: mode "${{ env.KB_MODE || 'off' }}", skills in "${{ env.KB_DIR }}", sources hash "${{ env.KB_SOURCES_HASH }}". Follow the playbook section "Knowledge base" before step 1 of the playbook.
           claude_args: >-
             --model ${{ steps.cfg.outputs.model }}
             --max-turns ${{ steps.cfg.outputs.max_turns }}
@@ -415,7 +492,12 @@ jobs:
               fi
             done <<< "$tool_files"
             if ! git cat-file -e "$TOOL_BASE_SHA:.chaos-engine" 2>/dev/null; then rm -rf .chaos-engine; fi
-            git clean -fdq -- .claude .agents 2>/dev/null || true
+            # Keep the knowledge-base skills the agent wrote; drop other tool files.
+            keep=()
+            if [ -n "${KB_DIR:-}" ]; then
+              for s in frontend-expert backend-expert api-expert .qa-kb.json; do keep+=(-e "/$KB_DIR/$s"); done
+            fi
+            git clean -fdq "${keep[@]}" -- .claude .agents 2>/dev/null || true
           fi
 
           status=$(jq -r '.status // "failed"' "$OUT/result.json")
@@ -600,6 +682,10 @@ jobs:
             echo
             if [ -n "$PR_URL" ]; then echo "- Pull request: [$PR_URL]($PR_URL)"; fi
             if [ -n "$ALLURE_URL" ]; then echo "- Allure report: [open]($ALLURE_URL)"; fi
+            if [ "${KB_MODE:-}" = build ] && [ "${DOCS_MISSING:-}" = 1 ]; then
+              echo
+              echo "**Documentation:** I built my product knowledge from the code and Jira only. If there are specs, Confluence pages or API docs (OpenAPI/Swagger), add their links or repo paths under \`docs:\` in \`.github/qa-agent.yml\` and I'll use them from the next run."
+            fi
             echo
             cat "$OUT/summary.md"
           } > "$OUT/jira-comment.md"
@@ -677,8 +763,10 @@ jobs:
           jq -n --arg key "${ISSUE_KEY:-}" --arg status "${STATUS:-failed}" --arg pr "$PR_URL" \
             --arg allure "$ALLURE_URL" --arg run "$RUN_URL" --arg jira "${JIRA_LINK:-}" \
             --arg ce "${CHAOS_ENGINE_ACTIVE:-0}" --arg sm "${SHAFT_MCP_ACTIVE:-0}" \
+            --arg kb "${KB_MODE:-off}" --arg dm "${DOCS_MISSING:-0}" \
             '{issue_key:$key, status:$status, pr_url:$pr, allure_url:$allure, run_url:$run, jira_url:$jira,
-              chaos_engine:($ce=="1"), shaft_mcp:($sm=="1")}' > "$OUT/result/run.json"
+              chaos_engine:($ce=="1"), shaft_mcp:($sm=="1"), knowledge_base:$kb,
+              ask_for_docs:($kb=="build" and $dm=="1")}' > "$OUT/result/run.json"
           if [ -f "$OUT/result.json" ]; then cp "$OUT/result.json" "$OUT/result/agent.json"; fi
           if [ -f "$OUT/summary.md" ]; then cp "$OUT/summary.md" "$OUT/result/summary.md"; fi
           if [ -f "$OUT/tests.json" ]; then cp "$OUT/tests.json" "$OUT/result/tests.json"; fi
