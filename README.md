@@ -133,6 +133,21 @@ Set up (about 5 minutes):
 
 An incoming webhook can't upload files, so `NOTIFY_WEBHOOK_URL` only sends a one-line message.
 
+## Choosing the test engine per run (SHAFT or the usual tools)
+
+By default the agent writes tests with the repo's own tools. A run uses
+[SHAFT Engine](https://github.com/ShaftHQ/SHAFT_ENGINE) instead when:
+
+- the Jira ticket has the `shaft_label` label (default `shaft`),
+- a chat request says "with SHAFT" (the skill passes `engine=shaft`), or
+- you pick engine = shaft on **Run workflow**.
+
+Set `shaft_dir` to the SHAFT Maven project in the repo. A SHAFT run sets up Java
+(`shaft_java_version`), downloads and caches the Maven dependencies, installs
+shaft-mcp for live recording (and SHAFT skills), and reads Allure results from
+`<shaft_dir>/allure-results`. Jira, the sheet and Slack get the same reports;
+Slack names the engine.
+
 ## Caching (on by default)
 
 With `cache: true` the run keeps these between runs (GitHub Actions cache, so

@@ -20,6 +20,9 @@ has the QA agent caller workflow at `.github/workflows/qa-agent.yml`.
   default saved in memory or project notes for "QA agent repo". If there is
   none, ask once, then offer to remember it.
 - **Branch:** the repo's default branch unless they name another.
+- **Engine:** `shaft` when they say "with SHAFT" (or "using SHAFT"), otherwise
+  leave it out so the repo's usual tools are used. Only pass it to a repo whose
+  caller workflow has the `engine` input (the current example does).
 
 If several keys are given, start one run per key.
 
@@ -31,6 +34,7 @@ REF=$(gh api "repos/$REPO" --jq .default_branch)
 SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 gh api -X POST "repos/$REPO/actions/workflows/qa-agent.yml/dispatches" \
   -f ref="$REF" -f "inputs[issue_key]=$KEY" -f "inputs[triggered_by]=Chat request"
+# with SHAFT: add  -f "inputs[engine]=shaft"
 ```
 
 Find the run (its title is `QA Agent <KEY>`), retrying for up to a minute:

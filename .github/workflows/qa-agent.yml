@@ -34,6 +34,11 @@ on:
         required: false
         type: string
         default: ""
+      engine:
+        description: "Test engine for this run: empty or default = the repo's usual tools, shaft = SHAFT Engine"
+        required: false
+        type: string
+        default: ""
       runs_on:
         description: Runner label
         required: false
@@ -264,6 +269,10 @@ jobs:
             "android_api_level": 34,
             "android_java_version": "17",
             "cache": true,
+            "default_engine_name": "",
+            "shaft_label": "shaft",
+            "shaft_dir": "",
+            "shaft_java_version": "25",
             "slack_channel": "",
             "slack_upload_evidence": true,
             "slack_max_files": 10,
@@ -319,6 +328,7 @@ jobs:
             echo "android_emulator=$(jq -r '.android_emulator' "$OUT/config.json")"
             echo "android_java=$(jq -r '.android_java_version' "$OUT/config.json")"
             echo "cache=$(jq -r '.cache' "$OUT/config.json")"
+            echo "shaft_java=$(jq -c '.shaft_java_version' "$OUT/config.json")"
             echo "slack_channel=$(jq -r '.slack_channel' "$OUT/config.json")"
             ce_ver=$(jq -r '.chaos_engine_version' "$OUT/config.json")
             # A pinned ChaosEngine version is cached until the pin changes;
@@ -435,6 +445,50 @@ jobs:
             echo "avd_key=avd-${RUNNER_OS}-api${api}-google_apis-x86_64-pixel_6-v1"
           } >> "$GITHUB_OUTPUT"
 
+      - name: Choose the test engine
+        id: engine
+        env:
+          ENGINE_INPUT: ${{ inputs.engine }}
+        run: |
+          # SHAFT when the run asks for it (chat "with SHAFT", Run workflow engine=shaft)
+          # or the Jira ticket has the shaft_label; otherwise the repo's usual tools.
+          cfg="$OUT/config.json"
+          engine=$(tr '[:upper:]' '[:lower:]' <<< "${ENGINE_INPUT:-}" | tr -d ' ')
+          label=$(jq -r '.shaft_label' "$cfg")
+          labels=$(sed -n 's/^- \*\*Labels:\*\* //p' "$OUT/story.md" | tr '[:upper:]' '[:lower:]')
+          if [ -z "$engine" ] || [ "$engine" = default ]; then
+            engine=default
+            if [ -n "$label" ] && tr ',' '\n' <<< "$labels" | sed 's/^ *//;s/ *$//' | grep -qxF "$(tr '[:upper:]' '[:lower:]' <<< "$label")"; then
+              engine=shaft
+            fi
+          fi
+          case "$engine" in default|shaft) ;; *) echo "::warning::Unknown engine '$engine'; using the default tools"; engine=default ;; esac
+          dir=$(jq -r '.shaft_dir' "$cfg"); dir=${dir%/}
+          case "$dir" in /*|*..*) echo "::error::shaft_dir must be a relative path"; exit 1 ;; esac
+          if [ "$engine" = shaft ]; then
+            name="SHAFT Engine"
+            allure="${dir:+$dir/}allure-results"
+            {
+              echo "${dir:+$dir/}allure-results/"
+              echo "${dir:+$dir/}target/"
+              # SHAFT run output (reports, recordings, downloaded tools).
+              echo "${dir:+$dir/}allure-report/"
+              echo "${dir:+$dir/}allure/"
+              echo "${dir:+$dir/}.allure/"
+              echo "${dir:+$dir/}execution-summary/"
+            } >> .git/info/exclude
+          else
+            name=$(jq -r '.default_engine_name' "$cfg")
+            allure=$(jq -r '.allure_results_dir' "$cfg")
+          fi
+          {
+            echo "engine=$engine"
+            echo "name=$name"
+            echo "dir=$dir"
+            echo "allure_dir=$allure"
+          } >> "$GITHUB_OUTPUT"
+          echo "::notice::Test engine for $ISSUE_KEY: ${name:-$engine}"
+
       - name: Announce the run on Slack
         id: slackstart
         if: steps.cfg.outputs.slack_channel != ''
@@ -444,6 +498,7 @@ jobs:
           TRIGGERED_BY: ${{ inputs.triggered_by }}
           NEED_EMU: ${{ steps.emu.outputs.need }}
           EMU_APP: ${{ steps.emu.outputs.app }}
+          ENGINE_NAME: ${{ steps.engine.outputs.name }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           # "Starting to test KEY" in slack_channel. The final report is posted as a
@@ -455,6 +510,7 @@ jobs:
             --triggered-by "${TRIGGERED_BY:-$GITHUB_EVENT_NAME}" \
             --emulator "$([ "$NEED_EMU" = true ] && echo "$EMU_APP")" \
             --test-types "$(jq -c '.slack_test_types' "$OUT/config.json")" \
+            --engine "$ENGINE_NAME" \
             --state-out "$RUNNER_TEMP/slack-thread.json"
           if [ -s "$RUNNER_TEMP/slack-thread.json" ]; then
             echo "SLACK_CHANNEL_ID=$(jq -r .channel "$RUNNER_TEMP/slack-thread.json")" >> "$GITHUB_ENV"
@@ -467,6 +523,8 @@ jobs:
       - name: Work out the dependency cache key
         id: depkey
         if: steps.cfg.outputs.cache == 'true'
+        env:
+          ENGINE: ${{ steps.engine.outputs.engine }}
         run: |
           # Hash every lockfile/build file in the repo (or the cache_lockfiles globs).
           globs=$(jq -r '.cache_lockfiles' "$OUT/config.json")
@@ -477,8 +535,10 @@ jobs:
           specs=()
           for g in $globs; do specs+=(":(glob)**/$g"); done
           h=$( { git ls-files -s -- "${specs[@]}"; jq -c '.setup_command' "$OUT/config.json"; } | sha256sum | cut -c1-20)
-          echo "key=deps-${RUNNER_OS}-${h}" >> "$GITHUB_OUTPUT"
-          echo "Dependency cache key: deps-${RUNNER_OS}-${h}"
+          key="deps-${RUNNER_OS}-${ENGINE}-${h}"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+          echo "prefix=deps-${RUNNER_OS}-${ENGINE}-" >> "$GITHUB_OUTPUT"
+          echo "Dependency cache key: $key"
 
       - name: Restore dependency cache
         id: depcache
@@ -492,7 +552,9 @@ jobs:
             ~/.cache/pip
             ~/.m2/repository
           key: ${{ steps.depkey.outputs.key }}
-          restore-keys: deps-${{ runner.os }}-
+          restore-keys: |
+            ${{ steps.depkey.outputs.prefix }}
+            deps-${{ runner.os }}-
 
       - name: Project setup
         run: |
@@ -500,6 +562,29 @@ jobs:
           if [ -n "$cmd" ]; then
             echo "Running setup: $cmd"
             bash -euo pipefail -c "$cmd"
+          fi
+
+      - name: Set up Java for SHAFT
+        id: shaftjava
+        if: steps.engine.outputs.engine == 'shaft'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ fromJSON(steps.cfg.outputs.shaft_java) }}
+
+      - name: Download SHAFT dependencies
+        if: steps.engine.outputs.engine == 'shaft'
+        continue-on-error: true
+        env:
+          SHAFT_DIR: ${{ steps.engine.outputs.dir }}
+        run: |
+          # Compile once so Maven fetches SHAFT and its drivers now (and the cache keeps them).
+          echo "SHAFT_JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
+          pom="${SHAFT_DIR:+$SHAFT_DIR/}pom.xml"
+          if [ -f "$pom" ]; then
+            mvn -q -B -f "$pom" test-compile -DskipTests
+          else
+            echo "::warning::No $pom yet; the agent will create the SHAFT project"
           fi
 
       - name: Save dependency cache
@@ -715,6 +800,13 @@ jobs:
           path: ~/.maestro
           key: maestro-${{ runner.os }}-${{ steps.cfg.outputs.week }}
 
+      - name: Use the SHAFT Java version again
+        if: steps.engine.outputs.engine == 'shaft' && steps.emu.outputs.need == 'true'
+        run: |
+          # The Android build switched JAVA_HOME; SHAFT needs its own version.
+          echo "JAVA_HOME=$SHAFT_JAVA_HOME" >> "$GITHUB_ENV"
+          echo "$SHAFT_JAVA_HOME/bin" >> "$GITHUB_PATH"
+
       - name: Emulator not available
         if: steps.emu.outputs.need == 'true' && steps.android.outcome != 'success'
         run: echo "::warning::The Android emulator could not be started; mobile UI tests will be written but not run. See the previous step's log."
@@ -856,7 +948,7 @@ jobs:
           key: ${{ steps.cfg.outputs.ce_cache_key }}
 
       - name: Install shaft-mcp (live recording)
-        if: steps.cfg.outputs.shaft_mcp == 'true'
+        if: steps.cfg.outputs.shaft_mcp == 'true' || steps.engine.outputs.engine == 'shaft'
         run: |
           # shaft-mcp records live browser/mobile/API scenarios and generates SHAFT test
           # code; shaft-cli runs sessions. Registered for Claude Code via the project's
@@ -904,6 +996,7 @@ jobs:
             6. shaft-mcp live recording available: ${{ env.SHAFT_MCP_ACTIVE == '1' && 'yes. Follow the playbook section "Live recording with shaft-mcp".' || 'no.' }}
             7. Knowledge base: mode "${{ env.KB_MODE || 'off' }}", skills in "${{ env.KB_DIR }}", sources hash "${{ env.KB_SOURCES_HASH }}". Follow the playbook section "Knowledge base" before step 1 of the playbook.
             8. Android emulator with the app installed: ${{ env.ANDROID_EMULATOR_ACTIVE == '1' && format('yes, app "{0}" ({1}). Follow the playbook section "Mobile UI tests on the Android emulator".', env.ANDROID_APP, env.ANDROID_APK) || (steps.emu.outputs.need == 'true' && 'no, it failed to start. Write mobile UI flows but mark them not run.' || 'no.') }}
+            9. Test engine: ${{ steps.engine.outputs.engine == 'shaft' && format('SHAFT Engine. Write every new test as a Java + TestNG SHAFT test in "{0}" and follow the playbook section "SHAFT engine". Do not add tests in the other frameworks.', steps.engine.outputs.dir || '.') || 'the repository''s usual test tools. Do not use SHAFT unless the repository already does.' }}
           claude_args: >-
             --model ${{ steps.cfg.outputs.model }}
             --max-turns ${{ steps.cfg.outputs.max_turns }}
@@ -1014,7 +1107,7 @@ jobs:
         id: allure
         if: steps.result.outputs.status != 'blocked'
         env:
-          RESULTS: ${{ steps.cfg.outputs.allure_dir }}
+          RESULTS: ${{ steps.engine.outputs.allure_dir || steps.cfg.outputs.allure_dir }}
         run: |
           if [ -d "$RESULTS" ] && [ -n "$(ls -A "$RESULTS" 2>/dev/null)" ]; then
             npx --yes allure-commandline@2 generate "$RESULTS" -o "$OUT/allure-report" --clean --single-file
@@ -1037,7 +1130,7 @@ jobs:
         id: pages
         if: steps.allure.outputs.built == 'true' && fromJSON(steps.cfg.outputs.allure_pages)
         env:
-          RESULTS: ${{ steps.cfg.outputs.allure_dir }}
+          RESULTS: ${{ steps.engine.outputs.allure_dir || steps.cfg.outputs.allure_dir }}
         run: |
           # Optional: host the report so each Jira row can link to its own Allure test.
           # Note: Pages sites of private repos are public unless you are on Enterprise Cloud.
@@ -1242,6 +1335,7 @@ jobs:
           ALLURE_URL: ${{ steps.pages.outputs.url }}
           ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
           TRIGGERED_BY: ${{ inputs.triggered_by }}
+          ENGINE_NAME: ${{ steps.engine.outputs.name }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           # Last step: the full run report (ticket, test counts, PR, Allure, failing
@@ -1270,7 +1364,7 @@ jobs:
             else
               args+=(--evidence-url "$RUN_URL#artifacts")
             fi
-            args+=(--timezone "$(jq -r '.sheet_timezone' "$cfg")")
+            args+=(--timezone "$(jq -r '.sheet_timezone' "$cfg")" --engine "$ENGINE_NAME")
             if [ "$(jq -r '.slack_upload_evidence' "$cfg")" != "true" ]; then args+=(--no-evidence); fi
             python3 "$KIT/scripts/slack_report.py" "${args[@]}" || echo "::warning::Slack report failed"
           elif [ -n "$WEBHOOK" ]; then

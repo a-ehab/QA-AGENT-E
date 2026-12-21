@@ -70,6 +70,14 @@ slack_max_files: 10
 slack_test_types: {}          # label -> what runs, for the "Starting to test" message, e.g.
                               # {admin-web: "Browser tests (Playwright)", api-admin: "API tests"}; empty = guess from labels
 
+# ---- Test engine ----
+# Default: the repo's usual tools. SHAFT Engine when the ticket has shaft_label,
+# a chat request says "with SHAFT", or Run workflow has engine = shaft.
+default_engine_name: ""       # shown in Slack, e.g. "Vitest + Playwright"
+shaft_label: shaft
+shaft_dir: ""                 # folder of the SHAFT (Maven) project, e.g. shaft-tests
+shaft_java_version: "25"      # SHAFT 10.x needs Java 25
+
 # ---- Caching ----
 cache: true                   # keep ChaosEngine, dependencies, Gradle, the APK and the emulator snapshot between runs
 cache_lockfiles: ""           # space-separated file names to key the dependency cache on; empty = common lockfiles
