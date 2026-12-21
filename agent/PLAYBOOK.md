@@ -109,6 +109,32 @@ tools (and `shaft-cli` on the PATH). Use them for UI, mobile and API stories:
 - Never record or paste real secrets into test files; read them from the
   environment the way the repo already does.
 
+## Mobile UI tests on the Android emulator
+
+When the prompt says the Android emulator is ready, the app under test is
+already installed on it (`adb` and `maestro` are on the PATH). Use it for
+mobile UI acceptance criteria:
+
+- Write [Maestro](https://maestro.mobile.dev) flows in the repo's existing flow
+  folder and style (testIDs / resource ids, never visible text when the app is
+  translated). Reuse its subflows.
+- Run only the new or changed flows, one at a time, recording each:
+  ```bash
+  adb shell screenrecord --time-limit 170 /sdcard/<test-id>.mp4 & REC=$!
+  maestro test <flow.yaml> --format junit \
+    --output <allure_results_dir>/maestro-<test-id>.xml \
+    --test-output-dir .qa-agent-out/maestro/<test-id>
+  kill -INT $REC; sleep 2; adb pull /sdcard/<test-id>.mp4 .qa-agent-out/maestro/<test-id>/
+  ```
+  The JUnit file lands in the Allure results; the video and Maestro's
+  screenshots are the test's evidence in `tests.json`.
+- Use the app's built-in test data or demo mode when it has one, so flows do not
+  depend on a live server. Reset state with `launchApp: clearState: true`.
+- A step that fails because of slow emulator rendering is a test problem: add
+  `extendedWaitUntil` rather than sleeps, and re-run.
+- If the emulator is not available, still write the flows, and record each
+  with status `skipped` in `tests.json` and the note "Not run: no Android device".
+
 ## Steps
 
 ### 1. Understand the story

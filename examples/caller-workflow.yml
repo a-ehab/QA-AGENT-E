@@ -36,4 +36,5 @@ jobs:
       triggered_by: ${{ inputs.triggered_by || (github.event_name == 'repository_dispatch' && 'Jira automation') || '' }}
       # config_path: .github/qa-agent.yml
       # agent_repo: a-ehab/QA-AGENT-E        # change if you fork the kit
+      # timeout_minutes: 90                  # raise when android_emulator is on
     secrets: inherit

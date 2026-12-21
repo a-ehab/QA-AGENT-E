@@ -80,6 +80,15 @@ ticket outside the scope is skipped: no tests, a short comment on the ticket
 reports back. Point `kb_jira_jql` at the same filter so the knowledge base
 learns from the same tickets.
 
+### Mobile apps on an Android emulator
+
+Set `android_emulator: true` with `android_build_command` and
+`android_apk_path`. The run builds the app, starts an Android emulator on the
+GitHub runner, installs the app and Maestro, and the agent runs its Maestro
+flows there with a screen recording per test (attached to the Jira ticket). If
+the emulator can't start, the run carries on and marks those tests "not run".
+It adds 20 to 30 minutes, so raise `timeout_minutes` in the caller to about 90.
+
 ## Set up a repository (about 15 minutes)
 
 1. **Publish this kit** as a GitHub repository, for example `a-ehab/QA-AGENT-E`.

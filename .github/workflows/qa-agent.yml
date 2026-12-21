@@ -252,6 +252,11 @@ jobs:
             "jira_scope_jql": "",
             "jira_scope_name": "",
             "jira_scope_comment": true,
+            "android_emulator": false,
+            "android_build_command": "",
+            "android_apk_path": "",
+            "android_api_level": 34,
+            "android_java_version": "17",
             "knowledge_base": true,
             "kb_skills_dir": ".claude/skills",
             "docs": [],
@@ -299,6 +304,8 @@ jobs:
             echo "chaos_engine=$(jq -r '.chaos_engine' "$OUT/config.json")"
             echo "allure_pages=$(jq -r '.allure_pages' "$OUT/config.json")"
             echo "knowledge_base=$(jq -r '.knowledge_base' "$OUT/config.json")"
+            echo "android_emulator=$(jq -r '.android_emulator' "$OUT/config.json")"
+            echo "android_java=$(jq -r '.android_java_version' "$OUT/config.json")"
             shaft=$(jq -r '.shaft_mcp' "$OUT/config.json")
             if [ "$shaft" = "auto" ]; then
               # On when the repo depends on SHAFT Engine.
@@ -352,6 +359,68 @@ jobs:
             echo "Running setup: $cmd"
             bash -euo pipefail -c "$cmd"
           fi
+
+      # ---- Optional: Android emulator for mobile UI tests (android_emulator: true) ----
+      - name: Set up Java for the Android build
+        if: steps.cfg.outputs.android_emulator == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ steps.cfg.outputs.android_java }}
+
+      - name: Build the Android app and start an emulator
+        id: android
+        if: steps.cfg.outputs.android_emulator == 'true'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          build=$(jq -r '.android_build_command' "$OUT/config.json")
+          apk_glob=$(jq -r '.android_apk_path' "$OUT/config.json")
+          api=$(jq -r '.android_api_level' "$OUT/config.json")
+          if [ -z "$build" ] || [ -z "$apk_glob" ]; then
+            echo "::warning::android_emulator is on but android_build_command or android_apk_path is empty"
+            exit 1
+          fi
+          echo "Building the app: $build"
+          bash -euo pipefail -c "$build"
+          apk=$(ls -1 $apk_glob 2>/dev/null | head -n 1 || true)
+          if [ -z "$apk" ]; then echo "::warning::No APK found at $apk_glob"; exit 1; fi
+
+          # Hardware acceleration for the emulator on GitHub's Linux runners.
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+
+          sdk="$ANDROID_HOME/cmdline-tools/latest/bin"
+          img="system-images;android-${api};google_apis;x86_64"
+          yes | "$sdk/sdkmanager" --licenses >/dev/null || true
+          "$sdk/sdkmanager" --install emulator platform-tools "$img" >/dev/null
+          echo no | "$sdk/avdmanager" create avd -n qa -k "$img" -d pixel_6 --force
+          nohup "$ANDROID_HOME/emulator/emulator" -avd qa -no-window -no-audio -no-boot-anim \
+            -gpu swiftshader_indirect -no-snapshot -camera-back none > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          adb="$ANDROID_HOME/platform-tools/adb"
+          "$adb" wait-for-device
+          for i in $(seq 1 120); do
+            [ "$("$adb" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && break
+            sleep 5
+          done
+          [ "$("$adb" shell getprop sys.boot_completed | tr -d '\r')" = "1" ] || { echo "::warning::Emulator did not boot"; exit 1; }
+          "$adb" shell settings put global window_animation_scale 0
+          "$adb" shell settings put global transition_animation_scale 0
+          "$adb" shell settings put global animator_duration_scale 0
+          "$adb" install -r "$apk"
+
+          curl -fsSL "https://get.maestro.mobile.dev" | bash
+          echo "$HOME/.maestro/bin" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          {
+            echo "ANDROID_EMULATOR_ACTIVE=1"
+            echo "ANDROID_APK=$apk"
+          } >> "$GITHUB_ENV"
+          echo "Emulator ready with $apk installed"
+
+      - name: Emulator not available
+        if: steps.cfg.outputs.android_emulator == 'true' && steps.android.outcome != 'success'
+        run: echo "::warning::The Android emulator could not be started; mobile UI tests will be written but not run. See the previous step's log."
 
       - name: Fetch Jira story
         env:
@@ -521,6 +590,7 @@ jobs:
             5. ChaosEngine active in this run: ${{ env.CHAOS_ENGINE_ACTIVE == '1' && 'yes. Follow the playbook section "Working with ChaosEngine".' || 'no.' }}
             6. shaft-mcp live recording available: ${{ env.SHAFT_MCP_ACTIVE == '1' && 'yes. Follow the playbook section "Live recording with shaft-mcp".' || 'no.' }}
             7. Knowledge base: mode "${{ env.KB_MODE || 'off' }}", skills in "${{ env.KB_DIR }}", sources hash "${{ env.KB_SOURCES_HASH }}". Follow the playbook section "Knowledge base" before step 1 of the playbook.
+            8. Android emulator with the app installed: ${{ env.ANDROID_EMULATOR_ACTIVE == '1' && format('yes ({0}). Follow the playbook section "Mobile UI tests on the Android emulator".', env.ANDROID_APK) || (steps.cfg.outputs.android_emulator == 'true' && 'no, it failed to start. Write mobile UI flows but mark them not run.' || 'no.') }}
           claude_args: >-
             --model ${{ steps.cfg.outputs.model }}
             --max-turns ${{ steps.cfg.outputs.max_turns }}
