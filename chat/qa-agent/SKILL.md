@@ -81,6 +81,8 @@ Reply in this shape, short:
 - The coverage table as it is in `summary.md`.
 - Suspected bugs, each in one line, if any.
 - Questions for the story owner, if blocked.
+- If `run.json` has `"ask_for_docs": true`, ask once whether there are specs,
+  Confluence pages or API docs to add under `docs:` in `.github/qa-agent.yml`.
 
 If there is no result artifact, the run failed before the agent finished:
 say so, link the run, and quote the failing step's name from

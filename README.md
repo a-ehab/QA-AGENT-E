@@ -130,6 +130,26 @@ and the SHAFT skills when the repo uses SHAFT.
 - Pin it with `chaos_engine_version`, pass installer flags with
   `chaos_engine_args`, or turn it off with `chaos_engine: false`.
 
+## Knowledge base: frontend, backend and API expert skills
+
+On the first run in a repo the agent writes three skills into
+`.claude/skills/`: **frontend-expert**, **backend-expert** and
+**api-expert**. They hold what a senior tester knows about the product: flows
+and roles, business rules, endpoints and contracts, risky areas, and the
+sources behind each fact. Sources:
+
+- the code (plus any app repos listed in `kb_source_repos`),
+- recent Jira tickets in the project (`kb_jira_jql`),
+- documentation you list under `docs:`. Confluence pages on your Jira site are
+  read with the Jira token; other links are fetched without credentials.
+
+If no documentation is configured, the first run asks for it once (in the Jira
+comment and the chat reply) and carries on without it. Later runs read the
+skills first, refresh them every `kb_refresh_days` or when the docs list
+changes, and every change comes in the PR so the team reviews it. Because they
+are normal Claude Code skills, anyone using Claude Code in the repo gets the
+same product knowledge.
+
 ## Test results table on every ticket
 
 Each run adds a table to the Jira ticket's comment (and the PR description):
