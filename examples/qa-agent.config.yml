@@ -48,6 +48,8 @@ allure_results_dir: allure-results
 # Mobile apps: build the Android app, start an emulator and let the agent run
 # Maestro flows on it, with a screen recording per test. Adds 20 to 30 minutes.
 android_emulator: false
+android_emulator_jql: ""      # start the emulator only for tickets matching this JQL, e.g. "labels = mobile";
+                              # empty = every run (useful when the repo also has web or API tickets)
 android_build_command: ""     # e.g. "npm ci && npx expo prebuild -p android --no-install && cd android && ./gradlew assembleDebug -PreactNativeArchitectures=x86_64"
 android_apk_path: ""          # e.g. android/app/build/outputs/apk/debug/*.apk
 android_api_level: 34
