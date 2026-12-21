@@ -397,7 +397,11 @@ jobs:
         env:
           BASE: ${{ steps.cfg.outputs.base }}
           BRANCH: ${{ steps.cfg.outputs.branch }}
+          SELF_TEST: ${{ inputs.self_test }}
         run: |
+          # A self-test checks the commit it was started on (for example a branch with
+          # new self-test files); real runs start from the base branch.
+          if [ "$SELF_TEST" = "true" ]; then git checkout -B "$BRANCH"; exit 0; fi
           git fetch origin "$BASE"
           git checkout -B "$BRANCH" "origin/$BASE"
 
