@@ -83,6 +83,8 @@ allure_publish_repo: ""       # public repo whose GitHub Pages hosts the reports
 allure_publish_branch: gh-pages
 allure_publish_prefix: ""     # folder in that repo; default = this repo's name
 
+node_version: ""              # e.g. "22" to match the repo's own CI; empty = the runner's default Node
+
 # ---- Caching ----
 cache: true                   # keep ChaosEngine, dependencies, Gradle, the APK and the emulator snapshot between runs
 cache_lockfiles: ""           # space-separated file names to key the dependency cache on; empty = common lockfiles

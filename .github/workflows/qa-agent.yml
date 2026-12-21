@@ -275,6 +275,7 @@ jobs:
             "android_api_level": 34,
             "android_java_version": "17",
             "cache": true,
+            "node_version": "",
             "default_engine_name": "",
             "shaft_label": "shaft",
             "shaft_dir": "",
@@ -339,6 +340,7 @@ jobs:
             echo "android_emulator=$(jq -r '.android_emulator' "$OUT/config.json")"
             echo "android_java=$(jq -r '.android_java_version' "$OUT/config.json")"
             echo "cache=$(jq -r '.cache' "$OUT/config.json")"
+            echo "node_version=$(jq -r '.node_version' "$OUT/config.json")"
             echo "shaft_java=$(jq -c '.shaft_java_version' "$OUT/config.json")"
             echo "slack_channel=$(jq -r '.slack_channel' "$OUT/config.json")"
             ce_ver=$(jq -r '.chaos_engine_version' "$OUT/config.json")
@@ -573,6 +575,12 @@ jobs:
             ${{ steps.depkey.outputs.prefix }}
             deps-${{ runner.os }}-
 
+      - name: Set up Node.js
+        if: steps.cfg.outputs.node_version != ''
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ steps.cfg.outputs.node_version }}
+
       - name: Project setup
         run: |
           cmd=$(jq -r '.setup_command' "$OUT/config.json")
@@ -615,6 +623,16 @@ jobs:
             ~/.cache/pip
             ~/.m2/repository
           key: ${{ steps.depkey.outputs.key }}
+
+      - name: Free disk space for the Android build and emulator
+        if: steps.emu.outputs.need == 'true' && runner.environment == 'github-hosted'
+        continue-on-error: true
+        run: |
+          # The app build, Gradle, the system image and the AVD need ~15 GB; GitHub's
+          # image ships SDKs we never use here.
+          df -h / | tail -1
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost 2>/dev/null || true
+          df -h / | tail -1
 
       - name: Restore cached app build (APK)
         id: apkcache
