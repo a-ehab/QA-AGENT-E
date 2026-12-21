@@ -631,7 +631,7 @@ jobs:
           # The app build, Gradle, the system image and the AVD need ~15 GB; GitHub's
           # image ships SDKs we never use here.
           df -h / | tail -1
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /usr/local/lib/android/sdk/ndk 2>/dev/null || true
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost 2>/dev/null || true
           df -h / | tail -1
 
       - name: Restore cached app build (APK)
