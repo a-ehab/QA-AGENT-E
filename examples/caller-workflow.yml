@@ -1,0 +1,39 @@
+# Copy this file into the repository that holds your tests, as
+#   .github/workflows/qa-agent.yml
+# It runs the QA agent when Jira sends a webhook, or when you start it by hand
+# from the Actions tab with an issue key.
+name: QA Agent
+# The run title carries the issue key so chat (the qa-agent skill) can find the run.
+run-name: QA Agent ${{ github.event.client_payload.issue_key || inputs.issue_key }}
+
+on:
+  repository_dispatch:
+    types: [qa-agent]          # sent by the Jira Automation rule (docs/jira-automation.md)
+  workflow_dispatch:
+    inputs:
+      issue_key:
+        description: Jira issue key, for example QA-123
+        required: true
+      triggered_by:
+        description: Who started it (logged to the Test Strategy sheet)
+        required: false
+        default: Manual
+        type: choice
+        options: [Manual, Chat request, Scheduled]
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  id-token: write
+  actions: read
+
+jobs:
+  qa:
+    uses: a-ehab/QA-AGENT-E/.github/workflows/qa-agent.yml@main
+    with:
+      issue_key: ${{ github.event.client_payload.issue_key || inputs.issue_key }}
+      triggered_by: ${{ inputs.triggered_by || (github.event_name == 'repository_dispatch' && 'Jira automation') || '' }}
+      # config_path: .github/qa-agent.yml
+      # agent_repo: a-ehab/QA-AGENT-E        # change if you fork the kit
+    secrets: inherit

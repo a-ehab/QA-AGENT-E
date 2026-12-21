@@ -1,0 +1,58 @@
+# Copy into the repository that holds your tests, as .github/qa-agent.yml
+# Every key is optional. Anything you leave out uses the default shown here.
+
+# ---- When to run ------------------------------------------------------------
+# Off (default): runs start only when you ask in chat (qa-agent skill) or press
+# "Run workflow" in GitHub Actions. Jira webhooks are ignored.
+# On: a Jira Automation rule (e.g. "issue assigned to the QA agent user") starts
+# a run automatically. See docs/jira-automation.md.
+auto_run_on_jira: false
+
+# ---- Tests ------------------------------------------------------------------
+framework_hint: ""            # playwright | cypress | selenium-java | shaft | pytest | rest-assured ... (empty = auto-detect)
+test_dir: ""                  # where new tests go, e.g. tests/e2e (empty = follow repo conventions)
+setup_command: ""             # e.g. "npm ci && npx playwright install --with-deps"
+                              #      "mvn -q -DskipTests install"
+run_command: ""               # how to run specific files; {files} is replaced by the new test paths
+                              #      "npx playwright test {files}"
+                              #      "mvn -q test -Dtest={files}"
+allure_results_dir: allure-results
+allow_dependency_changes: false   # let the agent add a test-only dev dependency (e.g. an Allure reporter)
+max_fix_attempts: 3
+
+# ---- GitHub -----------------------------------------------------------------
+base_branch: ""               # empty = the repo's default branch
+branch_prefix: qa/
+reviewers: []                 # GitHub usernames, e.g. [alice, bob]
+team_reviewers: []            # team slugs in this org, e.g. [qa-team]
+assignees: []
+labels: [qa-agent]
+draft_on_failure: true        # open the PR as a draft when any new test fails
+
+# ---- Jira -------------------------------------------------------------------
+jira_acceptance_criteria_field: ""   # e.g. customfield_10035, if ACs live in their own field
+jira_comment: true                   # post the PR link and coverage table on the issue
+jira_transition_on_pr: ""            # e.g. "In Review" (transition or status name); empty = don't move it
+jira_results_table: true             # add a Test ID | Test steps | Result table to the ticket
+jira_attach_recordings: true         # attach each test's video/trace/screenshot to the ticket and link it
+recording_max_mb: 20                 # skip recordings bigger than this
+allure_pages: false                  # host the Allure report on GitHub Pages so each row links to its own test.
+                                     # Pages of private repos are PUBLIC unless you're on Enterprise Cloud.
+
+# ---- Test Strategy sheet ----------------------------------------------------
+test_strategy_sheet_id: ""           # Google Sheet ID; one row per test goes to its 'Test Log' tab.
+                                     # Needs the GOOGLE_SERVICE_ACCOUNT_JSON secret. Empty = off.
+environment: QA                      # Dev | QA | Staging | Production (logged with each test)
+sheet_timezone: Africa/Cairo         # time zone for the Run Date column
+
+# ---- Agent ------------------------------------------------------------------
+chaos_engine: true            # install ChaosEngine (github.com/AutomatestHQ/chaos-engine) for the run;
+                              # its files never go into the PR. Set false to use plain Claude Code.
+chaos_engine_version: ""      # pin a release or 40-char commit; empty = latest
+chaos_engine_args: ""         # extra installer flags, e.g. "--without-caveman --no-auto-addons"
+shaft_mcp: auto               # live scenario recording + codegen with shaft-mcp / shaft-cli.
+                              # auto = on when the repo depends on SHAFT Engine; true / false to force
+shaft_mcp_version: ""         # pin a SHAFT release; empty = latest
+model: claude-sonnet-5-5      # or claude-opus-5-5 for harder stories
+max_turns: 80
+extra_instructions: ""        # project rules, e.g. "Use the LoginPage fixture; tag smoke tests with @smoke"

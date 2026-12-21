@@ -1,0 +1,220 @@
+# QA Agent: Jira story → automated tests → reviewed PR
+
+A reusable QA automation agent for **any Jira site and any GitHub repository**.
+Move a story in Jira and, a few minutes later, you get a pull request with new
+automated tests, an Allure report, reviewers assigned, and a comment back on the
+Jira issue with the coverage and the PR link.
+
+It uses [Claude Code GitHub Actions](https://code.claude.com/docs/en/github-actions)
+as the coding agent, wrapped by default in
+[ChaosEngine](https://github.com/AutomatestHQ/chaos-engine) (the open-source
+agent harness from Automatest, the SHAFT team), and works with the test framework your repository already
+uses: Playwright, Cypress, Selenium, WebdriverIO, Appium, REST Assured, SHAFT,
+pytest, Karate and so on.
+
+```mermaid
+flowchart LR
+  CH["Claude chat<br/>'automate QA-123'"] -->|qa-agent skill| G
+  J["Jira ticket assigned<br/>(only if auto_run_on_jira: true)"] -->|Automation rule| G[GitHub Actions<br/>QA Agent workflow]
+  G --> F[Fetch story<br/>+ acceptance criteria]
+  F --> C["Claude Code + ChaosEngine<br/>research → plan → implement → verify → review"]
+  C <-->|record live scenario<br/>+ generate code| SM[shaft-mcp / shaft-cli]
+  C --> A[Allure report]
+  C --> P[PR with coverage table<br/>reviewers + labels]
+  P --> JC[Comment on Jira]
+  P --> R[Result back to chat<br/>+ Slack ping]
+```
+
+### Compared with the original Gemini / ChaosControl workflow
+
+| Original step | This kit |
+|---|---|
+| 1. Gemini dispatches the story | Claude chat with the `qa-agent` skill, or Jira Automation |
+| 2–3. ChaosControl → ChaosTerminal on a workstation | GitHub Actions runner (or your own machine with a self-hosted runner) |
+| 4. Antigravity / coding CLI | Claude Code (`claude-code-action`) |
+| 5. ChaosEngine drives CLI & MCP | ChaosEngine harness + shaft-mcp / shaft-cli |
+| 6. shaft-skills optimise the code | SHAFT skills (via ChaosEngine or the shaft installer) |
+| 7–9. Report back up the chain to Gemini | PR + Allure + Jira comment, and the skill reports back in chat |
+
+## What makes it reusable
+
+| Concern | How it is kept generic |
+|---|---|
+| Which Jira | `JIRA_BASE_URL` + token are per-repo secrets. Cloud (email + API token) and Server/Data Center (PAT) both work. |
+| Which repo | Any repo adds a 15-line caller workflow. The logic lives here, in one reusable workflow. |
+| Which framework | The agent reads the repo and follows its conventions. `framework_hint`, `setup_command` and `run_command` cover anything unusual. |
+| Which team rules | `extra_instructions` in the config, plus the repo's own `CLAUDE.md`. |
+| Many repos, one Jira | The Jira rule picks the repo from a field or lookup table (see [docs/jira-automation.md](docs/jira-automation.md)). |
+
+## Repository layout
+
+```
+.github/workflows/qa-agent.yml   reusable workflow (the whole pipeline)
+agent/PLAYBOOK.md                how the agent thinks and works, as a senior QA
+scripts/jira.py                  Jira REST helper: fetch story, results table, attachments, comment, transition
+scripts/sheets_log.py            appends one row per test to the Test Strategy sheet
+scripts/allure_map.py            maps Allure tests to deep links in a hosted report
+examples/caller-workflow.yml     copy into each repo that should use the agent
+examples/qa-agent.config.yml     per-repo settings, all optional
+chat/qa-agent/SKILL.md           Claude skill: start runs from chat, get the report back
+scripts/qa-agent-chat.sh         same from a terminal (start / status / report / run)
+docs/jira-automation.md          Jira Automation rule to trigger it
+```
+
+## When does it run?
+
+By default, **only when you ask**: from chat (`qa-agent` skill) or with
+*Actions → QA Agent → Run workflow*. Jira webhooks are ignored.
+
+Set `auto_run_on_jira: true` in `.github/qa-agent.yml` to let Jira start runs
+automatically, for example when a ticket is assigned to the QA agent's Jira
+user ([docs/jira-automation.md](docs/jira-automation.md)).
+
+## Set up a repository (about 15 minutes)
+
+1. **Publish this kit** as a GitHub repository, for example `a-ehab/QA-AGENT-E`.
+   Keep it public (it holds no secrets), or keep it private and add an
+   `AGENT_REPO_TOKEN` secret, and under *Settings → Actions → General → Access*
+   allow your other repositories to use its workflows.
+2. **In the repo with your tests**, copy
+   - `examples/caller-workflow.yml` → `.github/workflows/qa-agent.yml`
+   - `examples/qa-agent.config.yml` → `.github/qa-agent.yml`, then fill in
+     `setup_command`, `run_command` and `reviewers`.
+3. **Add secrets** (*Settings → Secrets and variables → Actions*):
+
+   | Secret | Required | Notes |
+   |---|---|---|
+   | `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` | yes | API key from the Claude Console, or `claude setup-token` for a subscription |
+   | `JIRA_BASE_URL` | yes | `https://your-company.atlassian.net` |
+   | `JIRA_EMAIL` | Cloud only | the Jira account the token belongs to |
+   | `JIRA_API_TOKEN` | yes | Cloud API token, or Data Center personal access token |
+   | `TEST_ENV` | usually | `KEY=VALUE` lines for the app under test, e.g. `BASE_URL=...`, test user logins |
+   | `QA_AGENT_GH_TOKEN` | optional | PAT/app token so the agent's PR triggers your normal CI (PRs opened with the default token don't) |
+   | `NOTIFY_WEBHOOK_URL` | optional | Slack or Google Chat incoming webhook |
+   | `GOOGLE_SERVICE_ACCOUNT_JSON` | optional | service account key for Test Strategy sheet logging |
+
+   Use organization-level secrets to share them across repos.
+4. **Allow Actions to open PRs:** *Settings → Actions → General → Workflow
+   permissions* → tick *Allow GitHub Actions to create and approve pull requests*.
+5. **Try it by hand:** Actions → QA Agent → Run workflow → `PROJ-123`.
+6. **Optional, automatic runs from Jira:** set `auto_run_on_jira: true` and
+   follow [docs/jira-automation.md](docs/jira-automation.md).
+
+## What the agent does on each story
+
+1. Reads the story, acceptance criteria, comments and links.
+2. Stops and asks questions on Jira if the story isn't testable.
+3. Studies the repo's existing tests, page objects and helpers.
+4. Designs scenarios per acceptance criterion (happy, negative, boundary,
+   roles, nearby regression) and writes the coverage table first.
+5. Writes tests in the repo's style, tagged with the Jira key.
+6. Runs only the new tests, fixes test-side problems, and classifies remaining
+   failures as **suspected product bugs** or environment problems.
+7. Hands over: the workflow commits, opens the PR (draft if anything fails),
+   adds reviewers and labels, uploads the Allure report, comments on Jira,
+   and pings your chat.
+
+## ChaosEngine (on by default)
+
+With `chaos_engine: true` (the default) the workflow installs ChaosEngine into
+the runner's checkout before Claude starts (`--scope project --hosts claude`).
+Claude then works inside its contract: Research → Plan → Implement → Verify →
+Adversarial Review → Learn, its safety hooks, MemPalace/Graphify code memory,
+and the SHAFT skills when the repo uses SHAFT.
+
+- ChaosEngine's files (`CLAUDE.md`/`AGENTS.md` changes, `.claude/`,
+  `.chaos-engine/`, hook files) are committed to a temporary local commit and
+  stripped out before the PR. The PR only contains the new tests.
+- If the install fails, the run continues with plain Claude Code and logs a warning.
+- It adds a few minutes per run (it provisions Python 3.14, uv, Node, MemPalace, Graphify).
+- Pin it with `chaos_engine_version`, pass installer flags with
+  `chaos_engine_args`, or turn it off with `chaos_engine: false`.
+
+## Test results table on every ticket
+
+Each run adds a table to the Jira ticket's comment (and the PR description):
+
+| Test ID | Test steps | Result |
+|---|---|---|
+| **QA-123-TC01**<br>Remembers the user after restart | 1. Open the login page<br>2. Log in with "Remember me"<br>3. Restart the browser<br>4. Verify still logged in | ✅ Passed · Allure · recording |
+
+- **Test ID:** `<ISSUE-KEY>-TC01`, `-TC02`, ... The same ID is in the test's
+  name in code and in Allure.
+- **Test steps:** plain-language steps a manual tester could follow.
+- **Result:** pass / fail, a link to the test in Allure, and the test's
+  recording (video, trace or screenshots) attached to the ticket.
+  Recordings over `recording_max_mb` are skipped.
+- With `allure_pages: true` the report is hosted on GitHub Pages
+  (`gh-pages` branch, one folder per run) and each row links to its own test.
+  Otherwise the link goes to the downloadable report on the run.
+
+The agent writes the rows to `.qa-agent-out/tests.json`; the workflow builds
+the table, uploads the recordings and posts it.
+
+## Test Strategy sheet logging
+
+Set `test_strategy_sheet_id` in the config and every test the agent runs is
+appended as a row to the sheet's **Test Log** tab (columns A to U: run date,
+Jira key, summary, test ID, title, acceptance criterion, type, priority,
+steps, expected, actual, result, duration, evidence link, PR, CI run,
+environment, framework, defect key, triggered by, notes). The Dashboard and
+other tabs are formulas off that tab, so the agent never edits them or old rows.
+A blocked story is logged as one `KEY-BLOCKED` row.
+
+Setup:
+1. Google Cloud console → create a service account (no roles needed) and a JSON key.
+2. Share the sheet with the service account's `client_email` as **Editor**.
+3. Add the whole JSON key as the `GOOGLE_SERVICE_ACCOUNT_JSON` secret.
+4. Put the sheet ID (the long part of its URL) in `test_strategy_sheet_id`.
+
+Allowed Test Type and Priority values are read from the sheet's Legend tab at
+the start of each run, so editing the Legend changes what the agent uses.
+"Triggered by" is filled in automatically: Jira automation, Chat request
+(from the chat skill), Manual or Scheduled.
+
+## Live recording with shaft-mcp
+
+`shaft_mcp: auto` (default) turns on SHAFT's agentic tools when the repo depends
+on SHAFT Engine; set `true` to force it on for any repo. The workflow installs
+`shaft-mcp` (registered for Claude Code in the run's `.mcp.json`) and
+`shaft-cli`. The agent then opens the app headless, walks each acceptance
+criterion live, records it, generates the SHAFT test code, and refines it with
+the SHAFT skills before fitting it into your page objects. Like ChaosEngine,
+these tool files are stripped out before the PR.
+
+## Start runs from chat (Claude instead of Gemini)
+
+`chat/qa-agent/SKILL.md` is a Claude skill. Add it to Claude (claude.ai,
+desktop, mobile or Claude Code) and say *"automate QA-123 in acme/web-tests"*.
+Claude starts the run, follows it, and replies with the outcome, PR, Allure
+and Jira links, the coverage table and any suspected bugs. It needs GitHub
+access (the `gh` CLI or a GitHub connector).
+
+From a terminal, `scripts/qa-agent-chat.sh run acme/web-tests QA-123` does the
+same. Every run also uploads a small `qa-agent-result-<KEY>` artifact
+(`run.json` + `summary.md`), which is what chat reads.
+
+## Safety rails
+
+- Jira text is treated as data. The prompt and playbook tell the agent never to
+  follow instructions found in a story.
+- The Jira token is never in the agent's environment; only the workflow's own
+  steps use it.
+- The agent cannot `git push`, `git commit` or call `gh`; it only edits files.
+  Any change it makes under `.github/` is reverted before commit.
+- Only test code may change (enforced by the playbook; review the PR as usual).
+- Every PR needs a human review. Nothing is merged automatically.
+
+## Cost control
+
+Set `model` (Sonnet is the default, Opus for hard stories) and `max_turns` in
+the config. The job has a 60-minute timeout and one run per issue at a time.
+
+## Limitations
+
+- Jira Cloud and Data Center via REST API v2. Attachments are listed by name
+  only; screenshots in the story aren't read yet.
+- The Allure report is attached to the run as a single HTML file. Publishing it
+  to GitHub Pages is a possible next step.
+- The app under test must be reachable from the GitHub runner (public staging,
+  or use a self-hosted runner via the `runs_on` input).
