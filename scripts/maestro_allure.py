@@ -9,6 +9,11 @@ For every entry in tests.json that ran on an Android device (device starts with
 result with the test steps, expected/actual, the failure message and the
 screen recording and screenshots attached. The matching Maestro JUnit file
 (maestro-<test-id>.xml) is then removed so the test is not listed twice.
+
+With --fill-missing, every other tests.json entry that has no Allure result yet
+(no result or JUnit test case with its allure_name or title) is added the same
+way, so the report always lists every test the run reports to Jira and Slack,
+even when a test framework had no Allure reporter set up.
 """
 import argparse
 import glob
@@ -30,6 +35,40 @@ def is_mobile(t: dict) -> bool:
     dev = str(t.get("device") or "").lower()
     f = str(t.get("file") or "").lower()
     return dev.startswith("android") or f.endswith((".yaml", ".yml"))
+
+
+def existing_names(results: str) -> set[str]:
+    names: set[str] = set()
+    for path in glob.glob(os.path.join(results, "*-result.json")):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                r = json.load(fh)
+        except (OSError, json.JSONDecodeError):
+            continue
+        for k in ("name", "fullName"):
+            if r.get(k):
+                names.add(str(r[k]))
+    for path in glob.glob(os.path.join(results, "*.xml")):
+        if os.path.basename(path).startswith("maestro-"):
+            continue
+        try:
+            for case in ET.parse(path).getroot().iter("testcase"):
+                if case.get("name"):
+                    names.add(case.get("name"))
+        except (OSError, ET.ParseError):
+            continue
+    return names
+
+
+def suite_of(t: dict) -> tuple[str, str]:
+    dev = str(t.get("device") or "").lower()
+    if is_mobile(t):
+        return "Mobile UI (Maestro)", "maestro"
+    if dev == "api":
+        return "API", ""
+    if dev == "node":
+        return "Unit", ""
+    return "UI", ""
 
 
 def junit_failure(path: str) -> str:
@@ -73,6 +112,8 @@ def main() -> None:
     ap.add_argument("--repo-root", default=".")
     ap.add_argument("--issue", default="")
     ap.add_argument("--max-mb", type=float, default=50)
+    ap.add_argument("--fill-missing", action="store_true",
+                    help="also add any non-mobile test that has no Allure result yet")
     a = ap.parse_args()
 
     try:
@@ -86,10 +127,16 @@ def main() -> None:
     max_bytes = int(a.max_mb * 1024 * 1024)
     now = int(time.time() * 1000)
     written = 0
+    present = existing_names(a.results) if a.fill_missing else set()
 
     for t in tests:
-        if not isinstance(t, dict) or not is_mobile(t):
+        if not isinstance(t, dict):
             continue
+        if not is_mobile(t):
+            if not a.fill_missing:
+                continue
+            if {str(t.get("allure_name") or ""), str(t.get("title") or "")} & present:
+                continue
         tid = str(t.get("id") or f"mobile-{written + 1}")
         status = str(t.get("status") or "unknown").lower()
         if status not in STATUSES:
@@ -126,9 +173,11 @@ def main() -> None:
         for k, v in (t.get("details") or {}).items() if isinstance(t.get("details"), dict) else []:
             desc.append(f"**{k}:** {v}")
 
-        labels = [{"name": "suite", "value": "Mobile UI (Maestro)"},
-                  {"name": "host", "value": str(t.get("device") or "android-emulator")},
-                  {"name": "framework", "value": "maestro"}]
+        suite, framework = suite_of(t)
+        labels = [{"name": "suite", "value": suite},
+                  {"name": "host", "value": str(t.get("device") or "android-emulator")}]
+        if framework:
+            labels.append({"name": "framework", "value": framework})
         if a.issue:
             labels.append({"name": "story", "value": a.issue})
         if t.get("priority"):
@@ -142,7 +191,7 @@ def main() -> None:
             "historyId": f"{a.issue}:{tid}",
             "testCaseId": tid,
             "name": name,
-            "fullName": f"{t.get('file') or 'maestro'}#{name}",
+            "fullName": f"{t.get('file') or framework or 'test'}#{name}",
             "status": status,
             "statusDetails": {"message": message or (str(t.get("actual") or "") if status != "passed" else "")},
             "stage": "finished",
@@ -161,7 +210,7 @@ def main() -> None:
             os.remove(junit)
         written += 1
 
-    print(f"Maestro tests added to Allure: {written}", file=sys.stderr)
+    print(f"Tests added to Allure from tests.json: {written}", file=sys.stderr)
 
 
 if __name__ == "__main__":
