@@ -731,6 +731,7 @@ jobs:
             echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
             sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
           fi
+          for i in 1 2 3 4 5; do [ -w /dev/kvm ] && break; sleep 1; done
           [ -w /dev/kvm ] || echo "::warning::/dev/kvm is not available; the emulator will be very slow or fail"
 
       - name: Create the emulator and its boot snapshot
@@ -746,6 +747,9 @@ jobs:
           # First run only (or when api level changes): download the system image,
           # cold boot once, then shut down so the emulator saves a quick-boot snapshot.
           set -euo pipefail
+          # avdmanager and the emulator must agree on where AVDs live; on hosted
+          # runners they don't by default ("Unknown AVD name [qa]").
+          export ANDROID_AVD_HOME="$HOME/.android/avd"; mkdir -p "$ANDROID_AVD_HOME"
           tools="$SDK/cmdline-tools/latest/bin"
           img="system-images;android-${API};google_apis;x86_64"
           echo "$(date +%T) accepting licenses"
@@ -754,13 +758,20 @@ jobs:
           timeout 900 "$tools/sdkmanager" --install emulator platform-tools "$img" < /dev/null > "$RUNNER_TEMP/sdkmanager.log" 2>&1 \
             || { echo "::warning::System image install failed or timed out"; tail -20 "$RUNNER_TEMP/sdkmanager.log"; exit 1; }
           echo "$(date +%T) creating the AVD"
-          echo no | "$tools/avdmanager" create avd -n qa -k "$img" -d pixel_6 --force
+          echo no | "$tools/avdmanager" create avd -n qa -k "$img" -d pixel_6 --force -p "$ANDROID_AVD_HOME/qa.avd"
+          [ -f "$ANDROID_AVD_HOME/qa.ini" ] || { echo "::warning::AVD was not created in $ANDROID_AVD_HOME"; find "$HOME" -maxdepth 4 -name 'qa.ini' 2>/dev/null; exit 1; }
           ls -l /dev/kvm || true
           echo "$(date +%T) first boot"
           adb="$SDK/platform-tools/adb"
           nohup "$SDK/emulator/emulator" -avd qa -no-window -no-audio -no-boot-anim \
             -gpu swiftshader_indirect -camera-back none > "$LOG" 2>&1 &
-          timeout 300 "$adb" wait-for-device || { echo "::warning::Emulator never came online"; tail -50 "$LOG"; exit 1; }
+          EMU_PID=$!
+          for i in $(seq 1 60); do
+            "$adb" devices | grep -q '^emulator-' && break
+            kill -0 "$EMU_PID" 2>/dev/null || { echo "::warning::The emulator exited during start-up"; tail -50 "$LOG"; exit 1; }
+            sleep 5
+          done
+          timeout 60 "$adb" wait-for-device || { echo "::warning::Emulator never came online"; tail -50 "$LOG"; exit 1; }
           for i in $(seq 1 120); do
             [ "$("$adb" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && break
             sleep 5
@@ -809,11 +820,18 @@ jobs:
           APP_NAME: ${{ steps.emu.outputs.app }}
         run: |
           set -euo pipefail
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
           adb="$SDK/platform-tools/adb"
           # Boot from the quick-boot snapshot; -no-snapshot-save keeps the cached one clean.
           nohup "$SDK/emulator/emulator" -avd qa -no-window -no-audio -no-boot-anim \
             -gpu swiftshader_indirect -no-snapshot-save -camera-back none > "$LOG" 2>&1 &
-          timeout 300 "$adb" wait-for-device || { echo "::warning::Emulator never came online"; tail -50 "$LOG"; exit 1; }
+          EMU_PID=$!
+          for i in $(seq 1 60); do
+            "$adb" devices | grep -q '^emulator-' && break
+            kill -0 "$EMU_PID" 2>/dev/null || { echo "::warning::The emulator exited during start-up"; tail -50 "$LOG"; exit 1; }
+            sleep 5
+          done
+          timeout 60 "$adb" wait-for-device || { echo "::warning::Emulator never came online"; tail -50 "$LOG"; exit 1; }
           for i in $(seq 1 120); do
             [ "$("$adb" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && break
             sleep 5
@@ -1233,20 +1251,30 @@ jobs:
           git -C "$site" -c user.name="github-actions[bot]" \
             -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
             commit -q -m "Allure report for $ISSUE_KEY (run $GITHUB_RUN_NUMBER)"
+          pushed=false
           for i in 1 2 3; do
-            git -C "$site" push -q origin "HEAD:$branch" && break
+            if git -C "$site" push -q origin "HEAD:$branch"; then pushed=true; break; fi
             git -C "$site" pull -q --rebase origin "$branch" || true
             sleep 3
           done
+          if [ "$pushed" != true ]; then
+            if [ -n "$pub" ]; then
+              echo "::warning::Could not push the report to $pub. The ALLURE_PUBLISH_TOKEN needs access to that repository with Contents: Read and write (and Pages: Read and write). Using the downloadable report instead."
+            else
+              echo "::warning::Could not push the report to the $branch branch. Using the downloadable report instead."
+            fi
+            exit 1
+          fi
           if [ -n "$pub" ]; then
             # Turn Pages on for the branch if it is off (needs Pages write on the token).
             GH_TOKEN="$PUBLISH_TOKEN" gh api "repos/$pub/pages" >/dev/null 2>&1 || \
               GH_TOKEN="$PUBLISH_TOKEN" gh api -X POST "repos/$pub/pages" -f "source[branch]=$branch" -f "source[path]=/" >/dev/null 2>&1 || \
               echo "::warning::Could not turn on GitHub Pages for $pub; enable it in Settings > Pages (branch $branch)"
-            base=$(GH_TOKEN="$PUBLISH_TOKEN" gh api "repos/$pub/pages" --jq .html_url 2>/dev/null || true)
+            base=$(GH_TOKEN="$PUBLISH_TOKEN" gh api "repos/$pub/pages" --jq .html_url 2>/dev/null) || base=""
           else
-            base=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .html_url 2>/dev/null || true)
+            base=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .html_url 2>/dev/null) || base=""
           fi
+          case "$base" in https://*) ;; *) base="" ;; esac
           if [ -z "$base" ]; then
             owner=${repo_for_url%%/*}; name=${repo_for_url#*/}
             base="https://${owner,,}.github.io/${name}/"
