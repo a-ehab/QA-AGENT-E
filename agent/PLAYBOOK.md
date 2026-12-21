@@ -109,6 +109,31 @@ tools (and `shaft-cli` on the PATH). Use them for UI, mobile and API stories:
 - Never record or paste real secrets into test files; read them from the
   environment the way the repo already does.
 
+## SHAFT engine
+
+Used when the prompt says the test engine is SHAFT (a `shaft` Jira label, a
+chat request "with SHAFT", or engine=shaft on Run workflow).
+
+- Write the new tests in the SHAFT project folder named in the prompt (Java +
+  TestNG, package next to the existing examples). If there is no `pom.xml`
+  there yet, create a minimal one with `io.github.shafthq:shaft-engine`.
+- Read the folder's README first: it says how to start the app under test
+  (for example a `start-app.sh`) and which properties SHAFT uses. Start the app
+  before running tests, and never point tests at a production server.
+- API tests: `SHAFT.API` (`get/post(...)`, `setRequestBody`, `setTargetStatusCode`,
+  `assertThatResponse()...perform()`). Web tests: `SHAFT.GUI.WebDriver`
+  (`driver.browser()`, `driver.element()`, `driver.assertThat()`), locating by the
+  app's test ids. Mobile: SHAFT with Appium only if the emulator is ready.
+- If shaft-mcp is available, use it to record a live scenario first, then turn it
+  into SHAFT code. ChaosEngine's SHAFT skills apply when ChaosEngine is active.
+- Run one class at a time: `mvn -q -B test -Dtest=ClassName` in the SHAFT folder
+  (JAVA_HOME is already set to the right version). Allure results go to
+  `<folder>/allure-results`.
+- Evidence: SHAFT saves screenshots and videos for web tests; put their
+  repo-relative paths in `evidence`. Use `device` = `chrome-headless` (web),
+  `api` (API) and set `"framework": "SHAFT Engine"` in `result.json`.
+- Do not add Vitest, Jest or Playwright tests in a SHAFT run.
+
 ## Mobile UI tests on the Android emulator
 
 When the prompt says the Android emulator is ready, the app under test is

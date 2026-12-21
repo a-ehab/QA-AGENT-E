@@ -235,6 +235,7 @@ def build_report(a, tests: list[dict], meta: dict, counts: dict, status: str) ->
         line = f"🔴 *{bad} failed, {counts['passed']} passed*"
     line += f"  •  {n} tests" if n else ""
     line += f"  •  {took}" if took else ""
+    line += f"  •  {esc(a.engine)}" if getattr(a, "engine", "") else ""
     trigger = f"_Trigger: {esc(a.reason or a.triggered_by or 'manual')} • {local_time(a.timezone)}_"
     blocks: list[dict] = [{"type": "section", "text": {"type": "mrkdwn", "text": f"{title}\n\n{line}\n{trigger}"}}]
 
@@ -322,6 +323,7 @@ def cmd_start(argv: list[str]) -> None:
     ap.add_argument("--triggered-by", default="")
     ap.add_argument("--emulator", default="")
     ap.add_argument("--test-types", default="{}")
+    ap.add_argument("--engine", default="", help="test engine name, e.g. SHAFT Engine")
     ap.add_argument("--state-out", default="")
     a = ap.parse_args(argv)
     meta = story_meta(a.story)
@@ -333,6 +335,8 @@ def cmd_start(argv: list[str]) -> None:
         f"*Why:* {esc(why)}",
         "*Will run:* " + esc(", ".join(kinds)),
     ]
+    if a.engine:
+        lines.append(f"*Engine:* {esc(a.engine)}")
     extra = [x for x in (meta["type"] and f"Type: {esc(meta['type'])}",
                          meta["parent"] and f"Parent: {esc(meta['parent'])}",
                          meta["labels"] and f"Labels: {esc(meta['labels'])}") if x]
@@ -373,6 +377,7 @@ def main() -> None:
     ap.add_argument("--start-state", default="", help="start message state file, to mark it finished")
     ap.add_argument("--evidence-url", default="", help="where the videos and screenshots are (Jira ticket or run artifacts)")
     ap.add_argument("--timezone", default="Africa/Cairo")
+    ap.add_argument("--engine", default="", help="test engine name, e.g. SHAFT Engine")
     a = ap.parse_args()
 
     tests = load_tests(a.tests) if a.tests else []
