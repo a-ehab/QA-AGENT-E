@@ -737,7 +737,9 @@ jobs:
         id: avd
         if: steps.apk.outcome == 'success' && steps.avdcache.outputs.cache-hit != 'true'
         continue-on-error: true
+        timeout-minutes: 25
         env:
+          LOG: ${{ runner.temp }}/emulator-first.log
           SDK: ${{ steps.emu.outputs.sdk }}
           API: ${{ steps.emu.outputs.api }}
         run: |
@@ -746,18 +748,25 @@ jobs:
           set -euo pipefail
           tools="$SDK/cmdline-tools/latest/bin"
           img="system-images;android-${API};google_apis;x86_64"
+          echo "$(date +%T) accepting licenses"
           yes | "$tools/sdkmanager" --licenses >/dev/null || true
-          "$tools/sdkmanager" --install emulator platform-tools "$img" >/dev/null
+          echo "$(date +%T) installing $img"
+          timeout 900 "$tools/sdkmanager" --install emulator platform-tools "$img" < /dev/null > "$RUNNER_TEMP/sdkmanager.log" 2>&1 \
+            || { echo "::warning::System image install failed or timed out"; tail -20 "$RUNNER_TEMP/sdkmanager.log"; exit 1; }
+          echo "$(date +%T) creating the AVD"
           echo no | "$tools/avdmanager" create avd -n qa -k "$img" -d pixel_6 --force
+          ls -l /dev/kvm || true
+          echo "$(date +%T) first boot"
           adb="$SDK/platform-tools/adb"
           nohup "$SDK/emulator/emulator" -avd qa -no-window -no-audio -no-boot-anim \
-            -gpu swiftshader_indirect -camera-back none > "$RUNNER_TEMP/emulator-first.log" 2>&1 &
-          "$adb" wait-for-device
+            -gpu swiftshader_indirect -camera-back none > "$LOG" 2>&1 &
+          timeout 300 "$adb" wait-for-device || { echo "::warning::Emulator never came online"; tail -50 "$LOG"; exit 1; }
           for i in $(seq 1 120); do
             [ "$("$adb" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && break
             sleep 5
           done
-          [ "$("$adb" shell getprop sys.boot_completed | tr -d '\r')" = "1" ] || { echo "::warning::Emulator did not boot"; exit 1; }
+          [ "$("$adb" shell getprop sys.boot_completed | tr -d '\r')" = "1" ] || { echo "::warning::Emulator did not boot"; tail -50 "$LOG"; exit 1; }
+          echo "$(date +%T) booted"
           "$adb" shell settings put global window_animation_scale 0
           "$adb" shell settings put global transition_animation_scale 0
           "$adb" shell settings put global animator_duration_scale 0
@@ -791,7 +800,9 @@ jobs:
         id: android
         if: steps.apk.outcome == 'success' && (steps.avdcache.outputs.cache-hit == 'true' || steps.avd.outcome == 'success')
         continue-on-error: true
+        timeout-minutes: 15
         env:
+          LOG: ${{ runner.temp }}/emulator.log
           SDK: ${{ steps.emu.outputs.sdk }}
           API: ${{ steps.emu.outputs.api }}
           APK: ${{ steps.apk.outputs.path }}
@@ -801,14 +812,14 @@ jobs:
           adb="$SDK/platform-tools/adb"
           # Boot from the quick-boot snapshot; -no-snapshot-save keeps the cached one clean.
           nohup "$SDK/emulator/emulator" -avd qa -no-window -no-audio -no-boot-anim \
-            -gpu swiftshader_indirect -no-snapshot-save -camera-back none > "$RUNNER_TEMP/emulator.log" 2>&1 &
-          "$adb" wait-for-device
+            -gpu swiftshader_indirect -no-snapshot-save -camera-back none > "$LOG" 2>&1 &
+          timeout 300 "$adb" wait-for-device || { echo "::warning::Emulator never came online"; tail -50 "$LOG"; exit 1; }
           for i in $(seq 1 120); do
             [ "$("$adb" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && break
             sleep 5
           done
-          [ "$("$adb" shell getprop sys.boot_completed | tr -d '\r')" = "1" ] || { echo "::warning::Emulator did not boot"; tail -50 "$RUNNER_TEMP/emulator.log"; exit 1; }
-          grep -iE "snapshot|cold boot" "$RUNNER_TEMP/emulator.log" | tail -3 || true
+          [ "$("$adb" shell getprop sys.boot_completed | tr -d '\r')" = "1" ] || { echo "::warning::Emulator did not boot"; tail -50 "$LOG"; exit 1; }
+          grep -iE "snapshot|cold boot" "$LOG" | tail -3 || true
           "$adb" shell settings put global window_animation_scale 0
           "$adb" shell settings put global transition_animation_scale 0
           "$adb" shell settings put global animator_duration_scale 0
