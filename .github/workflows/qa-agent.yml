@@ -846,6 +846,15 @@ jobs:
           set -euo pipefail
           export ANDROID_AVD_HOME="$HOME/.android/avd"
           adb="$SDK/platform-tools/adb"
+          # On a cache hit the first-boot step is skipped, and hosted runners don't
+          # ship the emulator package, so install it (and the image) when missing.
+          img="system-images;android-${API};google_apis;x86_64"
+          if [ ! -x "$SDK/emulator/emulator" ] || [ ! -d "$SDK/system-images/android-${API}/google_apis/x86_64" ]; then
+            echo "$(date +%T) installing the emulator package"
+            yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+            timeout 600 "$SDK/cmdline-tools/latest/bin/sdkmanager" --install emulator platform-tools "$img" < /dev/null > "$RUNNER_TEMP/sdkmanager.log" 2>&1 \
+              || { echo "::warning::Emulator package install failed"; tail -20 "$RUNNER_TEMP/sdkmanager.log"; exit 1; }
+          fi
           # Boot from the quick-boot snapshot; -no-snapshot-save keeps the cached one clean.
           nohup "$SDK/emulator/emulator" -avd qa -no-window -no-audio -no-boot-anim \
             -gpu swiftshader_indirect -no-snapshot-save -camera-back none > "$LOG" 2>&1 &
