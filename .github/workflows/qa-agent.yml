@@ -910,6 +910,41 @@ jobs:
             --allowedTools "Bash,Read,Write,Edit,MultiEdit,Glob,Grep,LS,TodoWrite${{ env.SHAFT_MCP_ACTIVE == '1' && ',mcp__shaft-mcp' || '' }}"
             --disallowedTools "Bash(git commit:*),Bash(git push:*),Bash(git checkout:*),Bash(git reset:*),Bash(gh:*),WebFetch"
 
+      - name: Show what the agent was refused and its last words
+        if: always() && steps.claude.outcome != 'skipped'
+        env:
+          EXEC_FILE: ${{ steps.claude.outputs.execution_file }}
+        run: |
+          # Permission denials (from --disallowedTools or a ChaosEngine hook) and the
+          # agent's final message, so a run that stops early can be explained.
+          f="${EXEC_FILE:-$RUNNER_TEMP/claude-execution-output.json}"
+          if [ ! -s "$f" ]; then echo "No execution log at $f"; exit 0; fi
+          mkdir -p "$OUT/result"
+          cp "$f" "$OUT/result/claude-execution.json"
+          python3 - "$f" <<'PY' | tee "$OUT/agent-diagnostics.md"
+          import json, sys
+          data = json.load(open(sys.argv[1]))
+          msgs = data if isinstance(data, list) else [data]
+          res = next((m for m in reversed(msgs) if m.get("type") == "result"), {})
+          denials = res.get("permission_denials") or []
+          print(f"### Agent: {res.get('num_turns', '?')} turns, {len(denials)} refused tool calls")
+          for d in denials[:30]:
+              inp = json.dumps(d.get("tool_input") or {})[:300]
+              print(f"- refused `{d.get('tool_name')}`: {inp}")
+          # Hook messages that blocked a tool show up as tool_result errors.
+          for m in msgs:
+              for c in ((m.get("message") or {}).get("content") or []) if isinstance(m.get("message"), dict) else []:
+                  if isinstance(c, dict) and c.get("type") == "tool_result" and c.get("is_error"):
+                      txt = c.get("content")
+                      txt = json.dumps(txt) if not isinstance(txt, str) else txt
+                      if any(w in txt.lower() for w in ("hook", "denied", "blocked", "permission", "chaos")):
+                          print(f"- tool error: {txt[:300]}")
+          last = res.get("result") or ""
+          print("\n#### Last message\n")
+          print(last[-1500:] if last else "(none)")
+          PY
+          cat "$OUT/agent-diagnostics.md" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Check agent output
         id: result
         run: |
