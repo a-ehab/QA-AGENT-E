@@ -146,7 +146,7 @@ def cmd_fetch(args) -> None:
     fields = [
         "summary", "description", "issuetype", "status", "priority", "labels",
         "components", "fixVersions", "comment", "attachment", "issuelinks",
-        "subtasks", "parent", "environment",
+        "subtasks", "parent", "environment", "assignee",
     ]
     if args.ac_field:
         fields.append(args.ac_field)
@@ -164,6 +164,7 @@ def cmd_fetch(args) -> None:
         "Type": _text(f.get("issuetype")),
         "Status": _text(f.get("status")),
         "Priority": _text(f.get("priority")),
+        "Assignee": _text(f.get("assignee")),
         "Labels": ", ".join(f.get("labels") or []),
         "Components": ", ".join(_text(c) for c in f.get("components") or []),
         "Fix versions": ", ".join(_text(v) for v in f.get("fixVersions") or []),
