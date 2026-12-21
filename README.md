@@ -85,7 +85,9 @@ learns from the same tickets.
 Set `android_emulator: true` with `android_build_command` and
 `android_apk_path`. The run builds the app, starts an Android emulator on the
 GitHub runner, installs the app and Maestro, and the agent runs its Maestro
-flows there with a screen recording per test (attached to the Jira ticket). If
+flows there with a screen recording per test (attached to the Jira ticket and
+Slack). Each phone test also shows in the Allure report with its steps, video
+and screenshots, like the web and API tests. If
 the emulator can't start, the run carries on and marks those tests "not run".
 It adds 20 to 30 minutes, so raise `timeout_minutes` in the caller to about 90.
 In a repo that also gets web or API tickets, set `android_emulator_jql` (for
