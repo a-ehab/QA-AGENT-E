@@ -126,9 +126,13 @@ chat request "with SHAFT", or engine=shaft on Run workflow).
   app's test ids. Mobile: SHAFT with Appium only if the emulator is ready.
 - If shaft-mcp is available, use it to record a live scenario first, then turn it
   into SHAFT code. ChaosEngine's SHAFT skills apply when ChaosEngine is active.
-- Run one class at a time: `mvn -q -B test -Dtest=ClassName` in the SHAFT folder
-  (JAVA_HOME is already set to the right version). Allure results go to
-  `<folder>/allure-results`.
+- Each `mvn test` costs about a minute (SHAFT start-up, Chrome, video), so keep
+  runs few: start the app once and leave it running, run all new classes in one
+  go (`mvn -q -B test -Dtest='ClassA,ClassB'`), then re-run only the failing
+  methods (`-Dtest='ClassA#method'`). Aim for 5 runs or fewer. JAVA_HOME is
+  already set to the right version. Allure results go to `<folder>/allure-results`.
+- SHAFT writes `performanceReport/`, `allurerc.yaml` and `generate_allure_report.*`
+  on each run. They are kept out of the PR; don't commit them.
 - Evidence: SHAFT saves screenshots and videos for web tests; put their
   repo-relative paths in `evidence`. Use `device` = `chrome-headless` (web),
   `api` (API) and set `"framework": "SHAFT Engine"` in `result.json`.

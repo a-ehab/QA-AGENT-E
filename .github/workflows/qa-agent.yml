@@ -476,6 +476,12 @@ jobs:
               echo "${dir:+$dir/}allure/"
               echo "${dir:+$dir/}.allure/"
               echo "${dir:+$dir/}execution-summary/"
+              echo "${dir:+$dir/}performanceReport/"
+              echo "${dir:+$dir/}allurerc.yaml"
+              echo "${dir:+$dir/}generate_allure_report.sh"
+              echo "${dir:+$dir/}generate_allure_report.bat"
+              echo "${dir:+$dir/}video/"
+              echo "${dir:+$dir/}screenshots/"
             } >> .git/info/exclude
           else
             name=$(jq -r '.default_engine_name' "$cfg")
