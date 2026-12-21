@@ -134,4 +134,11 @@ shaft_mcp: auto               # live scenario recording + codegen with shaft-mcp
 shaft_mcp_version: ""         # pin a SHAFT release; empty = latest
 model: claude-sonnet-5-5      # or claude-opus-5-5 for harder stories
 max_turns: 80
+# Kit self-test (README "Kit self-test"): one quick, known-good check run instead of
+# Claude. Gets SELF_TEST_ID, ALLURE_DIR and OUT_DIR. Leave empty if you don't use it.
+self_test_command: ""
+# self_test_command: >-
+#   npx playwright test e2e/smoke.spec.ts
+#   || (maestro test .maestro/smoke.yaml --format junit --output "$ALLURE_DIR/maestro-$SELF_TEST_ID.xml")
+
 extra_instructions: ""        # project rules, e.g. "Use the LoginPage fixture; tag smoke tests with @smoke"

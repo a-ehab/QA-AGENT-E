@@ -39,6 +39,16 @@ on:
         required: false
         type: string
         default: ""
+      self_test:
+        description: "Kit self-test: run the whole pipeline without Claude, using the config's self_test_command, and fail if any part breaks. No PR, Jira comment, sheet row or Slack message."
+        required: false
+        type: boolean
+        default: false
+      self_test_fresh:
+        description: "With self_test: ignore the app build and emulator caches, to test a first run"
+        required: false
+        type: boolean
+        default: false
       runs_on:
         description: Runner label
         required: false
@@ -107,6 +117,7 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           CONFIG_PATH: ${{ inputs.config_path }}
+          SELF_TEST: ${{ inputs.self_test }}
         run: |
           auto=false
           scope=""
@@ -117,6 +128,11 @@ jobs:
           case "$EVENT" in
             workflow_dispatch)
               run=true ;;
+            push)
+              # Only for the kit self-test, which a maintainer starts by pushing to a test branch.
+              if [ "$SELF_TEST" = "true" ]; then run=true; else
+                run=false; echo "::notice::Push events start only kit self-tests"
+              fi ;;
             repository_dispatch)
               if [ "$auto" = "true" ]; then run=true; else
                 run=false
@@ -307,6 +323,7 @@ jobs:
             "shaft_mcp_version": "",
             "model": "claude-sonnet-5-5",
             "max_turns": 80,
+            "self_test_command": "",
             "extra_instructions": ""
           }'
           if [ -f "$CONFIG_PATH" ]; then
@@ -466,7 +483,7 @@ jobs:
           {
             echo "api=$api"
             echo "sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}"
-            echo "avd_key=avd-${RUNNER_OS}-api${api}-google_apis-x86_64-pixel_6-v1"
+            echo "avd_key=avd-${RUNNER_OS}-api${api}-google_apis-x86_64-pixel_6-v2"
           } >> "$GITHUB_OUTPUT"
 
       - name: Choose the test engine
@@ -534,7 +551,7 @@ jobs:
 
       - name: Announce the run on Slack
         id: slackstart
-        if: steps.cfg.outputs.slack_channel != ''
+        if: steps.cfg.outputs.slack_channel != '' && !inputs.self_test
         continue-on-error: true
         env:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
@@ -660,7 +677,7 @@ jobs:
 
       - name: Restore cached app build (APK)
         id: apkcache
-        if: steps.emu.outputs.need == 'true' && steps.cfg.outputs.cache == 'true'
+        if: steps.emu.outputs.need == 'true' && steps.cfg.outputs.cache == 'true' && !inputs.self_test_fresh
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/apk-cache
@@ -734,7 +751,7 @@ jobs:
 
       - name: Restore emulator image and snapshot
         id: avdcache
-        if: steps.apk.outcome == 'success' && steps.cfg.outputs.cache == 'true'
+        if: steps.apk.outcome == 'success' && steps.cfg.outputs.cache == 'true' && !inputs.self_test_fresh
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -742,6 +759,7 @@ jobs:
             ~/.android/adbkey
             ~/.android/adbkey.pub
             ${{ steps.emu.outputs.sdk }}/system-images/android-${{ steps.emu.outputs.api }}
+            ${{ steps.emu.outputs.sdk }}/emulator
           key: ${{ steps.emu.outputs.avd_key }}
 
       - name: Enable KVM
@@ -820,6 +838,7 @@ jobs:
             ~/.android/adbkey
             ~/.android/adbkey.pub
             ${{ steps.emu.outputs.sdk }}/system-images/android-${{ steps.emu.outputs.api }}
+            ${{ steps.emu.outputs.sdk }}/emulator
           key: ${{ steps.emu.outputs.avd_key }}
 
       - name: Restore Maestro
@@ -1074,8 +1093,47 @@ jobs:
             commit -q --no-verify --allow-empty -m "temp: agent tooling (not pushed)"
           echo "TOOL_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
 
+      - name: "Self-test: run the sample check instead of Claude"
+        id: selftest
+        if: ${{ inputs.self_test }}
+        env:
+          RESULTS: ${{ steps.engine.outputs.allure_dir || steps.cfg.outputs.allure_dir }}
+        run: |
+          # Runs the repo's self_test_command (for example: start the test backend and
+          # run one Maestro flow) where the agent would run, and writes the same output
+          # files the agent writes, so every later step is exercised for real.
+          cmd=$(jq -r '.self_test_command // ""' "$OUT/config.json")
+          if [ -z "$cmd" ]; then echo "::error::self_test is on but self_test_command is not set in the config"; exit 1; fi
+          id="${ISSUE_KEY}-SELFTEST"
+          dir="$OUT/maestro/$id"; mkdir -p "$dir" "$RESULTS"
+          rec=""
+          if [ "${ANDROID_EMULATOR_ACTIVE:-}" = "1" ]; then
+            adb shell screenrecord --time-limit 170 /sdcard/selftest.mp4 & rec=$!
+          fi
+          start=$(date +%s)
+          set +e
+          SELF_TEST_ID="$id" ALLURE_DIR="$RESULTS" OUT_DIR="$dir" bash -c "$cmd" > "$dir/output.log" 2>&1
+          code=$?
+          set -e
+          dur=$(( $(date +%s) - start ))
+          if [ -n "$rec" ]; then kill -INT "$rec" 2>/dev/null || true; sleep 3; adb pull /sdcard/selftest.mp4 "$dir/selftest.mp4" >/dev/null 2>&1 || true; fi
+          echo "--- self_test_command output (last 60 lines) ---"; tail -60 "$dir/output.log"
+          status=passed; [ "$code" -eq 0 ] || status=failed
+          device=$([ "${ANDROID_EMULATOR_ACTIVE:-}" = "1" ] && echo android-emulator || echo node)
+          evidence=$([ -f "$dir/selftest.mp4" ] && echo "[\"$dir/selftest.mp4\"]" || echo "[]")
+          jq -n --arg id "$id" --arg status "$status" --arg device "$device" --arg cmd "$cmd" \
+            --argjson dur "$dur" --argjson ev "$evidence" --arg actual "exit code $code" \
+            '[{id:$id, title:"Kit self-test", ac:"Self-test", type:"Smoke", priority:"",
+               steps:["Run the self_test_command from the config"], expected:"Command exits with 0",
+               actual:$actual, status:$status, duration_s:$dur, file:"self-test.yaml", allure_name:"Kit self-test",
+               device:$device, details:{"Command":$cmd}, evidence:$ev}]' > "$OUT/tests.json"
+          jq -n --arg s "$status" --arg k "$ISSUE_KEY" '{status:$s, pr_title:("test(" + $k + "): kit self-test")}' > "$OUT/result.json"
+          printf '## Kit self-test\nself_test_command finished with exit code %s in %ss.\n' "$code" "$dur" > "$OUT/summary.md"
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+
       - name: Write and run tests with Claude
         id: claude
+        if: ${{ !inputs.self_test }}
         continue-on-error: true
         env:
           CHAOS_ENGINE_HEADLESS: "1"
@@ -1248,6 +1306,7 @@ jobs:
         env:
           RESULTS: ${{ steps.engine.outputs.allure_dir || steps.cfg.outputs.allure_dir }}
           PUBLISH_TOKEN: ${{ secrets.ALLURE_PUBLISH_TOKEN }}
+          SELF_TEST: ${{ inputs.self_test }}
         run: |
           # Host the full report so every Jira row, the PR, Slack and the sheet link to a
           # page that opens in the browser. With allure_publish_repo the report goes to
@@ -1279,6 +1338,7 @@ jobs:
             repo_for_url="$GITHUB_REPOSITORY"
           fi
           dest="${prefix:+$prefix/}$ISSUE_KEY/run-$GITHUB_RUN_NUMBER"
+          if [ "$SELF_TEST" = "true" ]; then dest="${prefix:+$prefix/}self-test/run-$GITHUB_RUN_NUMBER"; fi
           [ -n "$pub" ] || dest="qa-agent/$dest"
           mkdir -p "$site/$dest"
           npx --yes allure-commandline@2 generate "$RESULTS" -o "$site/$dest" --clean
@@ -1341,7 +1401,7 @@ jobs:
 
       - name: Commit, push and open PR
         id: pr
-        if: steps.result.outputs.status != 'blocked' && steps.result.outputs.changed == 'true'
+        if: steps.result.outputs.status != 'blocked' && steps.result.outputs.changed == 'true' && !inputs.self_test
         env:
           BASE: ${{ steps.cfg.outputs.base }}
           BRANCH: ${{ steps.cfg.outputs.branch }}
@@ -1409,7 +1469,7 @@ jobs:
           fi
 
       - name: Report back to Jira
-        if: always() && steps.result.outcome == 'success'
+        if: always() && steps.result.outcome == 'success' && !inputs.self_test
         env:
           JIRA_BASE_URL: ${{ secrets.JIRA_BASE_URL }}
           JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
@@ -1457,7 +1517,7 @@ jobs:
           fi
 
       - name: Log tests to the Test Strategy sheet
-        if: always() && steps.result.outcome == 'success'
+        if: always() && steps.result.outcome == 'success' && !inputs.self_test
         env:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           STATUS: ${{ steps.result.outputs.status }}
@@ -1494,7 +1554,7 @@ jobs:
             || echo "::warning::Could not log to the Test Strategy sheet"
 
       - name: Report to Slack
-        if: always() && steps.result.outcome == 'success'
+        if: always() && steps.result.outcome == 'success' && !inputs.self_test
         env:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
           WEBHOOK: ${{ secrets.NOTIFY_WEBHOOK_URL }}
@@ -1583,3 +1643,49 @@ jobs:
             echo
             if [ -f "$OUT/summary.md" ]; then cat "$OUT/summary.md"; fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Self-test verdict
+        if: always() && inputs.self_test
+        env:
+          NEED_EMU: ${{ steps.emu.outputs.need }}
+          APK: ${{ steps.apk.outcome }}
+          EMU: ${{ steps.android.outcome }}
+          SAMPLE: ${{ steps.selftest.outputs.status }}
+          ALLURE_BUILT: ${{ steps.allure.outputs.built }}
+          PAGES_WANTED: ${{ steps.cfg.outputs.allure_pages }}
+          PAGES_URL: ${{ steps.pages.outputs.url }}
+          CE_WANTED: ${{ steps.cfg.outputs.chaos_engine }}
+          CE_OK: ${{ steps.ce.outputs.ok }}
+        run: |
+          # One line per part of the pipeline; the job fails if any part failed.
+          check() { if [ "$2" = ok ]; then echo "| $1 | ✅ |"; else echo "| $1 | ❌ $2 |"; fi; }
+          {
+            echo "## Kit self-test"
+            echo "| Part | Result |"
+            echo "|---|---|"
+            check "Jira story fetched" "$([ -s "$OUT/story.md" ] && echo ok || echo 'no story.md')"
+            if [ "$NEED_EMU" = "true" ]; then
+              check "App build (APK)" "$([ "$APK" = success ] && echo ok || echo "$APK")"
+              check "Emulator started, app installed" "$([ "$EMU" = success ] && echo ok || echo "${EMU:-not run}")"
+            fi
+            if [ "$CE_WANTED" = "true" ]; then
+              check "ChaosEngine installed" "$([ "$CE_OK" = true ] && echo ok || echo 'install failed')"
+            fi
+            check "Sample check (self_test_command)" "$([ "$SAMPLE" = passed ] && echo ok || echo "${SAMPLE:-not run}")"
+            check "Allure report built" "$([ "$ALLURE_BUILT" = true ] && echo ok || echo 'no results')"
+            if [ "$PAGES_WANTED" = "true" ]; then
+              code=000
+              case "$PAGES_URL" in
+                https://*)
+                  for i in $(seq 1 12); do
+                    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "$PAGES_URL" || echo 000)
+                    [ "$code" = 200 ] && break; sleep 15
+                  done ;;
+              esac
+              check "Hosted Allure report opens" "$([ "$code" = 200 ] && echo ok || echo "HTTP $code at ${PAGES_URL:-no URL}")"
+            fi
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          # This step's summary file holds only the table above.
+          if grep -q '❌' "$GITHUB_STEP_SUMMARY"; then echo "::error::Kit self-test failed"; exit 1; fi
+          echo "Kit self-test passed"
+
