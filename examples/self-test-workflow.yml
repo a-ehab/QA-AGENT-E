@@ -1,0 +1,37 @@
+# Kit self-test: runs the QA agent pipeline without Claude and fails if any part
+# breaks (Jira read, app build, emulator, sample check, Allure and its hosted link).
+# Writes no PR, Jira comment, sheet row or Slack message. See README "Kit self-test".
+# Copy to .github/workflows/qa-agent-selftest.yml in the repository under test.
+name: QA Agent self-test
+run-name: QA Agent self-test ${{ inputs.issue_key }}${{ inputs.fresh && ' (fresh)' || '' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      issue_key:
+        description: Jira key of a ticket to read (use one that needs the emulator to test the phone path)
+        required: true
+      fresh:
+        description: Ignore the app build and emulator caches (tests a first run)
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  id-token: write
+  actions: read
+
+jobs:
+  qa:
+    # Point this at the kit branch or tag you want to test (main, a release tag, or a change branch).
+    uses: a-ehab/QA-AGENT-E/.github/workflows/qa-agent.yml@main
+    with:
+      issue_key: ${{ inputs.issue_key }}
+      agent_ref: main               # keep the same as the ref in `uses:`
+      triggered_by: Manual
+      self_test: true
+      self_test_fresh: ${{ inputs.fresh }}
+      timeout_minutes: 60
+    secrets: inherit

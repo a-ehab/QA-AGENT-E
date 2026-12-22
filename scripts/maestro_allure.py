@@ -90,8 +90,17 @@ def media_files(t: dict, repo_root: str, max_bytes: int) -> list[str]:
     paths = [str(p) for p in t.get("evidence") or []]
     tid = str(t.get("id") or "")
     if tid:
-        for p in sorted(glob.glob(os.path.join(root, ".qa-agent-out", "maestro", tid, "**", "*"), recursive=True)):
-            paths.append(os.path.relpath(p, root))
+        base = os.path.join(root, ".qa-agent-out", "maestro", tid)
+        # Files at the top (the screen recording) plus only the newest attempt
+        # folder: earlier failed attempts would show the wrong screenshots.
+        for p in sorted(glob.glob(os.path.join(base, "*"))):
+            if os.path.isfile(p):
+                paths.append(os.path.relpath(p, root))
+        subdirs = [d for d in glob.glob(os.path.join(base, "*")) if os.path.isdir(d)]
+        if subdirs:
+            newest = max(subdirs, key=os.path.getmtime)
+            for p in sorted(glob.glob(os.path.join(newest, "**", "*"), recursive=True)):
+                paths.append(os.path.relpath(p, root))
     out, seen = [], set()
     for p in paths:
         full = os.path.realpath(os.path.join(root, p))

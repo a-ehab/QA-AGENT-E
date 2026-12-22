@@ -355,6 +355,27 @@ From a terminal, `scripts/qa-agent-chat.sh run acme/web-tests QA-123` does the
 same. Every run also uploads a small `qa-agent-result-<KEY>` artifact
 (`run.json` + `summary.md`), which is what chat reads.
 
+## Kit self-test (check the pipeline before real tickets)
+
+Run the whole pipeline without Claude to see that every part works: Jira read,
+dependency install, app build, emulator (fresh or from the cache), ChaosEngine,
+one sample check, Allure report and its hosted link. It writes no PR, Jira
+comment, sheet row or Slack message, and the job fails if any part breaks, with
+a table of parts in the run summary.
+
+1. Set `self_test_command` in `.github/qa-agent.yml`: a shell command that runs
+   one quick, known-good check where the agent would work, for example start the
+   test backend and run one Maestro flow. It gets `SELF_TEST_ID`, `ALLURE_DIR`
+   and `OUT_DIR` in its environment, so a Maestro run can write
+   `--format junit --output "$ALLURE_DIR/maestro-$SELF_TEST_ID.xml"`.
+2. Copy `examples/self-test-workflow.yml` to `.github/workflows/qa-agent-selftest.yml`
+   and point `uses:` at the kit branch or tag you want to test.
+3. Run it with **Run workflow**, with the key of a ticket that needs the emulator
+   when you want to test the phone path. Tick `fresh` to ignore the caches and
+   test a first run (app build and emulator setup from scratch).
+
+Run it after every kit change, before real tickets use it.
+
 ## Safety rails
 
 - Jira text is treated as data. The prompt and playbook tell the agent never to
