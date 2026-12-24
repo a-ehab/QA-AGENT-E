@@ -19,7 +19,8 @@ Actions minutes, and phone tests run on an Android emulator on that PC.
 
 ## Show or hide the emulator
 
-The emulator window shows on the PC's desktop during a run. To run in the background without
+The emulator window shows on the PC's desktop during a run, in front of the other windows when
+the tests start. To run in the background without
 a window, turn on `headless` for that run:
 
 - **Actions → Run workflow**: tick `headless`.
