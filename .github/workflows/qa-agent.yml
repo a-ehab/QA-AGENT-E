@@ -353,6 +353,15 @@ jobs:
             mv "$OUT/config.pc.json" "$OUT/config.json"
           fi
           echo "pc=$pc" >> "$GITHUB_OUTPUT"
+          if [ "$pc" = true ]; then
+            # Settings from the PC runner's .env reach scripts but not the env context
+            # that "with:" reads, so hand them over as outputs.
+            for f in "${QA_BUN:-}" "${QA_CLAUDE:-}"; do
+              [ -f "$f" ] || { echo "::error::QA_BUN and QA_CLAUDE must point to files in the PC runner's .env (see docs/pc-runner.md)"; exit 1; }
+            done
+            echo "bun=$QA_BUN" >> "$GITHUB_OUTPUT"
+            echo "claude=$QA_CLAUDE" >> "$GITHUB_OUTPUT"
+          fi
           cat "$OUT/config.json"
 
           base=$(jq -r '.base_branch' "$OUT/config.json")
@@ -1199,8 +1208,8 @@ jobs:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ secrets.QA_AGENT_GH_TOKEN || github.token }}
           # The action can't install Bun or Claude Code on Windows, so a PC brings its own.
-          path_to_bun_executable: ${{ steps.cfg.outputs.pc == 'true' && env.QA_BUN || '' }}
-          path_to_claude_code_executable: ${{ steps.cfg.outputs.pc == 'true' && env.QA_CLAUDE || '' }}
+          path_to_bun_executable: ${{ steps.cfg.outputs.bun }}
+          path_to_claude_code_executable: ${{ steps.cfg.outputs.claude }}
           prompt: |
             Automate tests for Jira story ${{ env.ISSUE_KEY }}.
 
@@ -1262,6 +1271,7 @@ jobs:
         run: |
           if [ ! -s "$OUT/result.json" ] || ! jq -e . "$OUT/result.json" >/dev/null 2>&1; then
             echo "::warning::The agent did not produce a valid result.json"
+            echo "unfinished=true" >> "$GITHUB_OUTPUT"
             printf '{"status":"failed","pr_title":"test(%s): automated tests (incomplete run)"}\n' "$ISSUE_KEY" > "$OUT/result.json"
             [ -s "$OUT/summary.md" ] || printf '## What was tested\nThe agent stopped before finishing. See the workflow run log.\n' > "$OUT/summary.md"
           fi
@@ -1533,7 +1543,7 @@ jobs:
           JIRA_BASE_URL: ${{ secrets.JIRA_BASE_URL }}
           JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
           JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
-          STATUS: ${{ steps.result.outputs.status }}
+          STATUS: ${{ steps.result.outputs.unfinished == 'true' && 'unfinished' || steps.result.outputs.status }}
           PR_URL: ${{ steps.pr.outputs.url }}
           ALLURE_URL: ${{ steps.pages.outputs.url || steps.upload.outputs.artifact-url }}
         run: |
@@ -1554,6 +1564,7 @@ jobs:
             case "$STATUS" in
               blocked) echo "**QA agent:** I could not automate this story yet. Questions below." ;;
               passed)  echo "**QA agent:** automated tests are ready for review." ;;
+              unfinished) echo "**QA agent:** this run stopped before it finished, so it says nothing about the story. Please run it again." ;;
               *)       echo "**QA agent:** tests written, but some fail. Please check the suspected bugs below." ;;
             esac
             echo
@@ -1751,3 +1762,9 @@ jobs:
       - name: Close the emulator on the PC
         if: always() && steps.cfg.outputs.pc == 'true' && steps.emu.outputs.need == 'true'
         run: adb emu kill || true
+
+      - name: Fail the run if the agent never finished
+        if: always() && steps.result.outputs.unfinished == 'true' && !inputs.self_test
+        run: |
+          echo "::error::The agent stopped before it wrote a result. See the step 'Write and run tests with Claude'."
+          exit 1
