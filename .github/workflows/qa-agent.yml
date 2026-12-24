@@ -245,6 +245,11 @@ jobs:
           fetch-depth: 0
           token: ${{ secrets.QA_AGENT_GH_TOKEN || github.token }}
 
+      - name: Check that all files are there
+        run: |
+          # On a PC runner the gate job used this same folder and checked out one file only.
+          if [ "$(git config core.sparsecheckout || true)" = true ]; then git sparse-checkout disable; fi
+
       - name: Check out QA agent kit
         uses: actions/checkout@v4
         with:

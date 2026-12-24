@@ -25,6 +25,7 @@ fi
 
 "$adb" start-server >/dev/null 2>&1 || true
 
+# boot GPU_MODE: "host" uses the graphics card (about twice as fast).
 boot() {
   # Close an emulator left on our port by an earlier run.
   if "$adb" devices | grep -q "^$ANDROID_SERIAL"; then
@@ -33,9 +34,9 @@ boot() {
   fi
   local window=(-no-window)
   if [ "${QA_EMULATOR_WINDOW:-0}" = 1 ]; then window=(); fi
-  say "starting the emulator"
+  say "starting the emulator (graphics: $1)"
   nohup "$emu" -avd "$avd" -port "$port" "${window[@]}" -no-audio -no-boot-anim -no-snapshot \
-    -gpu "${QA_EMULATOR_GPU:-swiftshader_indirect}" -memory 3072 -cores 4 -camera-back none -camera-front none > "$log" 2>&1 &
+    -gpu "$1" -memory 3072 -cores 4 -camera-back none -camera-front none > "$log" 2>&1 &
   local pid=$!
   for _ in $(seq 1 150); do
     [ "$(prop sys.boot_completed)" = 1 ] && { say "booted"; return 0; }
@@ -45,7 +46,7 @@ boot() {
   echo "The emulator did not boot in 5 minutes"; tail -30 "$log"
   return 1
 }
-boot || { say "second try"; boot; } || { echo "::warning::The emulator did not start on the PC"; exit 1; }
+boot "${QA_EMULATOR_GPU:-host}" || { say "second try, with software graphics"; boot swiftshader_indirect; } || { echo "::warning::The emulator did not start on the PC"; exit 1; }
 
 for s in window_animation_scale transition_animation_scale animator_duration_scale; do
   "$adb" shell settings put global $s 0
