@@ -26,6 +26,9 @@ has the QA agent caller workflow at `.github/workflows/qa-agent.yml`.
 
 - **Where:** `pc` or `cloud`, only for a repo whose caller workflow has the `run_on`
   input (see `docs/pc-runner.md` in the kit).
+- **Headless:** only when the person says "headless" (or "in the background", "without the
+  window"). Then pass `headless=true`. Otherwise leave it out: the emulator window shows on
+  the PC. Don't ask about it. It counts for that run only, and has no effect in the cloud.
 
 If several keys are given, start one run per key.
 
@@ -63,6 +66,7 @@ gh api -X POST "repos/$REPO/actions/workflows/qa-agent.yml/dispatches" \
   -f ref="$REF" -f "inputs[issue_key]=$KEY" -f "inputs[triggered_by]=Chat request"
 # with SHAFT: add  -f "inputs[engine]=shaft"
 # where to run: add  -f "inputs[run_on]=pc"  or  -f "inputs[run_on]=cloud"
+# they said "headless": add  -f "inputs[headless]=true"
 ```
 
 Find the run (its title is `QA Agent <KEY>`), retrying for up to a minute:

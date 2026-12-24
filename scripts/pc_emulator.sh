@@ -4,6 +4,7 @@
 #   pc_emulator.sh APK "3100 5000"
 # Needs ANDROID_HOME, ANDROID_AVD_HOME and ANDROID_SERIAL=emulator-<port> (set by the
 # runner's .env). A fresh cold boot every run keeps runs independent of each other.
+# The emulator window shows on the desktop, unless HEADLESS=true.
 set -euo pipefail
 apk=$1; ports=${2:-}
 api=${API:-34}
@@ -25,16 +26,24 @@ fi
 
 "$adb" start-server >/dev/null 2>&1 || true
 
-# boot GPU_MODE: "host" uses the graphics card (about twice as fast).
+# Prints the process that holds our emulator's port, if any.
+port_owner() { netstat -ano -p tcp | tr -d '\r' | awk -v p=":$port" '$2 ~ p"$" && $4 == "LISTENING" {print $5; exit}'; }
+
+# boot GPU_MODE HEADLESS: "host" uses the graphics card (about twice as fast).
 boot() {
-  # Close an emulator left on our port by an earlier run.
-  if "$adb" devices | grep -q "^$ANDROID_SERIAL"; then
+  # Always close an emulator left on our port by an earlier run. It may be in the other
+  # window mode, and it would look like the new one had booted.
+  local old
+  if [ -n "$(port_owner)" ]; then
+    say "closing the emulator of an earlier run"
     timeout 20 "$adb" emu kill >/dev/null 2>&1 || true
-    for _ in $(seq 1 20); do "$adb" devices | grep -q "^$ANDROID_SERIAL" || break; sleep 1; done
+    for _ in $(seq 1 20); do [ -n "$(port_owner)" ] || break; sleep 1; done
+    old=$(port_owner)
+    if [ -n "$old" ] && tasklist //FI "PID eq $old" | grep -qi qemu; then taskkill //F //PID "$old" || true; sleep 3; fi
   fi
-  local window=(-no-window)
-  if [ "${QA_EMULATOR_WINDOW:-0}" = 1 ]; then window=(); fi
-  say "starting the emulator (graphics: $1)"
+  local window=() mode="window on the desktop"
+  if [ "$2" = true ]; then window=(-no-window); mode="headless, no window"; fi
+  say "starting the emulator ($mode, graphics: $1)"
   nohup "$emu" -avd "$avd" -port "$port" "${window[@]}" -no-audio -no-boot-anim -no-snapshot \
     -gpu "$1" -memory 3072 -cores 4 -camera-back none -camera-front none > "$log" 2>&1 &
   local pid=$!
@@ -46,7 +55,11 @@ boot() {
   echo "The emulator did not boot in 5 minutes"; tail -30 "$log"
   return 1
 }
-boot "${QA_EMULATOR_GPU:-host}" || { say "second try, with software graphics"; boot swiftshader_indirect; } || { echo "::warning::The emulator did not start on the PC"; exit 1; }
+headless=${HEADLESS:-false}
+boot "${QA_EMULATOR_GPU:-host}" "$headless" \
+  || { say "second try, with software graphics"; boot swiftshader_indirect "$headless"; } \
+  || { [ "$headless" != true ] && { echo "::warning::The emulator window did not open, so this run goes on without it"; boot "${QA_EMULATOR_GPU:-host}" true; }; } \
+  || { echo "::warning::The emulator did not start on the PC"; exit 1; }
 
 for s in window_animation_scale transition_animation_scale animator_duration_scale; do
   "$adb" shell settings put global $s 0

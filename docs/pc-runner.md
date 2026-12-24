@@ -17,6 +17,18 @@ Actions minutes, and phone tests run on an Android emulator on that PC.
 - **Chat**: say "on my PC" or "in the cloud". From a terminal: `QA_AGENT_RUN_ON=cloud scripts/qa-agent-chat.sh start OWNER/REPO KEY`.
 - **Jira automation**: add `"run_on": "cloud"` (or `"pc"`) to `client_payload`. The caller workflow sets the default.
 
+## Show or hide the emulator
+
+The emulator window shows on the PC's desktop during a run. To run in the background without
+a window, turn on `headless` for that run:
+
+- **Actions → Run workflow**: tick `headless`.
+- **Chat**: say "headless". From a terminal: `QA_AGENT_HEADLESS=true scripts/qa-agent-chat.sh start OWNER/REPO KEY`.
+- **Jira automation**: add `"headless": true` to `client_payload`.
+
+Don't click in the window or close it while a test runs: that changes the test. Every run
+starts a new emulator, so the choice of the last run doesn't matter. Cloud runs have no window.
+
 Is the PC ready?
 
 ```bash
@@ -55,5 +67,4 @@ Everything lives in one folder (`tools` below):
    and `core.longpaths=true` through `GIT_CONFIG_COUNT`.
 5. In the caller workflow, pass `runs_on` (see `examples/caller-workflow.yml`).
 
-Optional: `QA_EMULATOR_WINDOW=1` in `.env` shows the emulator on the desktop during a run,
-and `QA_EMULATOR_GPU=swiftshader_indirect` turns off the graphics card.
+Optional: `QA_EMULATOR_GPU=swiftshader_indirect` in `.env` turns off the graphics card.

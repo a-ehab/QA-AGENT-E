@@ -54,6 +54,11 @@ on:
         required: false
         type: string
         default: ubuntu-latest
+      headless:
+        description: "PC runner: hide the emulator window during this run. By default it shows on the desktop. Cloud runs never have a window."
+        required: false
+        type: boolean
+        default: false
       timeout_minutes:
         description: Job timeout
         required: false
@@ -910,6 +915,7 @@ jobs:
           APK: ${{ steps.apk.outputs.path }}
           APP_NAME: ${{ steps.emu.outputs.app }}
           PC: ${{ steps.cfg.outputs.pc }}
+          HEADLESS: ${{ inputs.headless }}
         run: |
           set -euo pipefail
           if [ "$PC" = true ]; then
