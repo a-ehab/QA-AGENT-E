@@ -42,12 +42,15 @@ Everything lives in one folder (`tools` below):
 2. A `bin` folder that comes first on the PATH, with `yq.exe` and three small Bash wrappers:
    `jq` (`jq.exe -b`, for Unix line ends), `python3` (`python.exe`), and `maestro`
    (adds `--device "$ANDROID_SERIAL"`, so a plugged-in phone is never used by mistake).
+   In the SDK's `cmake/*/bin` folders, replace `ninja.exe` with version 1.12 or newer: the
+   bundled one stops at Windows' 260 character path limit.
 3. The GitHub Actions runner, registered on the repository with its own label (`qa-pc`).
    Start it from the signed-in desktop, not as a service, so the emulator can use the
    graphics card. Git's `bin` folder must come before `System32` on its PATH, because
    Windows has another `bash` there.
 4. The runner's `.env`: `JAVA_HOME`, `ANDROID_HOME`, `ANDROID_AVD_HOME`,
    `ANDROID_SERIAL=emulator-5580`, `GRADLE_USER_HOME`, `QA_PC_HOME` (keeps built APKs),
+   `QA_BUILD_DIR` (a very short folder for app builds, for example `D:\b`),
    `PYTHONUTF8=1`, `MSYS2_ARG_CONV_EXCL=/sdcard;/data/local`, and Git's `core.autocrlf=false`
    and `core.longpaths=true` through `GIT_CONFIG_COUNT`.
 5. In the caller workflow, pass `runs_on` (see `examples/caller-workflow.yml`).

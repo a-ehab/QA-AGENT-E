@@ -743,9 +743,9 @@ jobs:
           set -euo pipefail
           cache_dir="$RUNNER_TEMP/apk-cache"
           if [ "$PC" = true ]; then
-            # Kept on the PC's disk, one folder per version of the app's sources.
-            cache_dir="$(cygpath -m "${QA_PC_HOME:?QA_PC_HOME is not set in the runner .env}")/apk-cache/$APK_KEY"
-            if [ -f "$cache_dir/app.apk" ] && [ "$FRESH" != true ]; then APK_HIT=true; fi
+            bash "$KIT/scripts/pc_build_apk.sh" "$APK_KEY" "$APP_BUILD" "$APP_APK" $([ "$FRESH" = true ] && echo fresh) | tee "$RUNNER_TEMP/apk-build.log"
+            echo "path=$(tail -n 1 "$RUNNER_TEMP/apk-build.log")" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
           if [ "$APK_HIT" = "true" ] && [ -f "$cache_dir/app.apk" ]; then
             echo "Using the cached APK for '$APP_NAME' (app sources unchanged); build skipped"
