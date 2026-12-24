@@ -50,7 +50,7 @@ Everything lives in one folder (`tools` below):
    Windows has another `bash` there.
 4. The runner's `.env`: `JAVA_HOME`, `ANDROID_HOME`, `ANDROID_AVD_HOME`,
    `ANDROID_SERIAL=emulator-5580`, `GRADLE_USER_HOME`, `QA_PC_HOME` (keeps built APKs),
-   `QA_BUILD_DIR` (a very short folder for app builds, for example `D:\b`),
+   `QA_BUN` and `QA_CLAUDE` (paths of `bun.exe` and `claude.exe` for the Claude action, which can not install them on Windows), `QA_BUILD_DIR` (a very short folder for app builds, for example `D:\b`),
    `PYTHONUTF8=1`, `MSYS2_ARG_CONV_EXCL=/sdcard;/data/local`, and Git's `core.autocrlf=false`
    and `core.longpaths=true` through `GIT_CONFIG_COUNT`.
 5. In the caller workflow, pass `runs_on` (see `examples/caller-workflow.yml`).
