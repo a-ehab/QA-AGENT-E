@@ -1,0 +1,59 @@
+# Run tests on your own Windows PC
+
+Each run can use GitHub's machines (cloud) or your own PC. A PC run uses no GitHub
+Actions minutes, and phone tests run on an Android emulator on that PC.
+
+| | PC | Cloud |
+|---|---|---|
+| Cost | No GitHub minutes | Uses the account's Actions minutes |
+| Needs | PC on, signed in, runner window open | Nothing |
+| If the PC is off | The run waits in the queue and starts when the PC is back (GitHub drops it after 24 hours) | Not affected |
+| ChaosEngine, shaft-mcp | Not installed on the PC | As set in the config |
+| Runs at the same time | One; the next one waits | Several |
+
+## Choose where a run goes
+
+- **Actions → QA Agent → Run workflow**: `run_on` = `pc` or `cloud`.
+- **Chat**: say "on my PC" or "in the cloud". From a terminal: `QA_AGENT_RUN_ON=cloud scripts/qa-agent-chat.sh start OWNER/REPO KEY`.
+- **Jira automation**: add `"run_on": "cloud"` (or `"pc"`) to `client_payload`. The caller workflow sets the default.
+
+Is the PC ready?
+
+```bash
+gh api repos/OWNER/REPO/actions/runners --jq '.runners[] | {name, status, busy}'
+```
+
+`online` and not `busy` means a run starts right away.
+
+## Safety
+
+- Register the runner on a **private** repository only. On a public one, a pull request
+  from a stranger could run code on your PC.
+- The agent runs commands on the PC as the signed-in Windows user, following Jira
+  tickets. Only let people you trust edit those tickets.
+
+## Setup
+
+Everything lives in one folder (`tools` below):
+
+1. Android SDK: `platform-tools`, `emulator`, `system-images;android-34;google_apis;x86_64`,
+   and the platforms, build-tools, NDK and CMake the app needs. Java 17, Maestro, Node, Git
+   for Windows, GitHub CLI, Python 3. Windows Hypervisor Platform must be on.
+2. A `bin` folder that comes first on the PATH, with `yq.exe` and three small Bash wrappers:
+   `jq` (`jq.exe -b`, for Unix line ends), `python3` (`python.exe`), and `maestro`
+   (adds `--device "$ANDROID_SERIAL"`, so a plugged-in phone is never used by mistake).
+   In the SDK's `cmake/*/bin` folders, replace `ninja.exe` with version 1.12 or newer: the
+   bundled one stops at Windows' 260 character path limit.
+3. The GitHub Actions runner, registered on the repository with its own label (`qa-pc`).
+   Start it from the signed-in desktop, not as a service, so the emulator can use the
+   graphics card. Git's `bin` folder must come before `System32` on its PATH, because
+   Windows has another `bash` there.
+4. The runner's `.env`: `JAVA_HOME`, `ANDROID_HOME`, `ANDROID_AVD_HOME`,
+   `ANDROID_SERIAL=emulator-5580`, `GRADLE_USER_HOME`, `QA_PC_HOME` (keeps built APKs),
+   `QA_BUILD_DIR` (a very short folder for app builds, for example `D:\b`),
+   `PYTHONUTF8=1`, `MSYS2_ARG_CONV_EXCL=/sdcard;/data/local`, and Git's `core.autocrlf=false`
+   and `core.longpaths=true` through `GIT_CONFIG_COUNT`.
+5. In the caller workflow, pass `runs_on` (see `examples/caller-workflow.yml`).
+
+Optional: `QA_EMULATOR_WINDOW=1` in `.env` shows the emulator on the desktop during a run,
+and `QA_EMULATOR_GPU=swiftshader_indirect` turns off the graphics card.

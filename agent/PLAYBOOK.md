@@ -153,7 +153,7 @@ mobile UI acceptance criteria:
   maestro test <flow.yaml> --format junit \
     --output <allure_results_dir>/maestro-<test-id>.xml \
     --test-output-dir .qa-agent-out/maestro/<test-id>
-  kill -INT $REC; sleep 2; adb pull /sdcard/<test-id>.mp4 .qa-agent-out/maestro/<test-id>/
+  adb shell pkill -INT screenrecord; sleep 3; adb pull /sdcard/<test-id>.mp4 .qa-agent-out/maestro/<test-id>/
   ```
   Keep the JUnit file name `maestro-<test-id>.xml`. After you finish, the
   workflow turns each phone test in `tests.json` (`device` starting with
@@ -161,6 +161,8 @@ mobile UI acceptance criteria:
   failure message, the video and every screenshot in
   `.qa-agent-out/maestro/<test-id>/`. So list the video and screenshots in
   `evidence`, and give clear `steps`.
+- Check that each recording was pulled and is not empty; a phone test without its
+  video is not finished, so record it again.
 - Use the app's built-in test data or demo mode when it has one, so flows do not
   depend on a live server. Reset state with `launchApp: clearState: true`.
 - A step that fails because of slow emulator rendering is a test problem: add

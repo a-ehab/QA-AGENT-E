@@ -26,6 +26,12 @@ on:
         default: default
         type: choice
         options: [default, shaft]
+      # With your own PC as a runner (docs/pc-runner.md):
+      # run_on:
+      #   description: Where to run (pc is free but must be on; cloud uses minutes)
+      #   default: pc
+      #   type: choice
+      #   options: [pc, cloud]
 
 permissions:
   contents: write
@@ -41,6 +47,7 @@ jobs:
       issue_key: ${{ github.event.client_payload.issue_key || inputs.issue_key }}
       triggered_by: ${{ inputs.triggered_by || (github.event_name == 'repository_dispatch' && 'Jira automation') || '' }}
       engine: ${{ inputs.engine || github.event.client_payload.engine || '' }}
+      # runs_on: ${{ (inputs.run_on || github.event.client_payload.run_on || 'pc') == 'cloud' && 'ubuntu-latest' || 'qa-pc' }}
       # config_path: .github/qa-agent.yml
       # agent_repo: a-ehab/QA-AGENT-E        # change if you fork the kit
       # timeout_minutes: 90                  # raise when android_emulator is on

@@ -24,7 +24,34 @@ has the QA agent caller workflow at `.github/workflows/qa-agent.yml`.
   leave it out so the repo's usual tools are used. Only pass it to a repo whose
   caller workflow has the `engine` input (the current example does).
 
+- **Where:** `pc` or `cloud`, only for a repo whose caller workflow has the `run_on`
+  input (see `docs/pc-runner.md` in the kit).
+
 If several keys are given, start one run per key.
+
+### Confirm before starting
+
+When the person asks to test a ticket, first show them, in one short message:
+
+1. The ticket: key as a link, title, status and labels. If a Jira connector or
+   `scripts/jira.py` is available, read it from there.
+2. Related tickets, each as a link with its title: linked issues, the parent and its
+   other children, and open tickets with the same app label. At most five. If there are
+   none, say so.
+3. Then ask, in one go: run it now? Any notes or extra things to cover? Which tests:
+   E2E (through the screens) or API only? Where: PC or cloud?
+
+For the last question, check the PC first (`scripts/qa-agent-chat.sh pc OWNER/REPO`):
+`ready` = offer the PC first, it uses no GitHub minutes; `busy` = say the run would wait;
+`offline` = say the PC is off, so a PC run would wait until it is back, and offer the cloud.
+
+Skip any question they already answered, and skip all of it when they say "just run it"
+(then use the ticket's labels and the default place).
+
+- **E2E or API only** is set by the ticket's labels: `e2e` or `api-only`. If their answer
+  differs from the labels, ask before changing the ticket, then change the label.
+- **Notes** go on the ticket as a comment, because the agent reads the ticket. Show the
+  text and get a yes before posting it.
 
 ## 2. Start the run
 
@@ -35,6 +62,7 @@ SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 gh api -X POST "repos/$REPO/actions/workflows/qa-agent.yml/dispatches" \
   -f ref="$REF" -f "inputs[issue_key]=$KEY" -f "inputs[triggered_by]=Chat request"
 # with SHAFT: add  -f "inputs[engine]=shaft"
+# where to run: add  -f "inputs[run_on]=pc"  or  -f "inputs[run_on]=cloud"
 ```
 
 Find the run (its title is `QA Agent <KEY>`), retrying for up to a minute:
@@ -44,7 +72,7 @@ gh api "repos/$REPO/actions/workflows/qa-agent.yml/runs?event=workflow_dispatch&
   --jq ".workflow_runs[] | select(.display_title == \"QA Agent $KEY\" and .created_at >= \"$SINCE\") | {id, html_url}"
 ```
 
-Tell the person in one line that it started, with the run link. A typical run
+Tell the person in one line that it started, on which machine, with the run link. A typical run
 takes 10 to 30 minutes.
 
 ## 3. Follow the run
