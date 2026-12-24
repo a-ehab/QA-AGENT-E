@@ -1198,6 +1198,8 @@ jobs:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ secrets.QA_AGENT_GH_TOKEN || github.token }}
+          # The action's own Bun install needs admin rights on Windows, so a PC brings its own.
+          path_to_bun_executable: ${{ steps.cfg.outputs.pc == 'true' && env.QA_BUN || '' }}
           prompt: |
             Automate tests for Jira story ${{ env.ISSUE_KEY }}.
 
