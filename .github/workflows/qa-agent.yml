@@ -50,7 +50,7 @@ on:
         type: boolean
         default: false
       runs_on:
-        description: Runner label
+        description: "Runner label: ubuntu-latest (cloud) or the label of your own PC runner (docs/pc-runner.md)"
         required: false
         type: string
         default: ubuntu-latest
@@ -97,12 +97,18 @@ on:
         description: Service account key with Editor access to the Test Strategy sheet
         required: false
 
+# Same shell as the Linux default, and Git Bash on a Windows PC runner.
+defaults:
+  run:
+    shell: bash -e {0}
+
 jobs:
   # Decides whether this event may start a run. By default only a person can start
   # one: from chat (the qa-agent skill) or with "Run workflow" in GitHub Actions.
   # Jira webhooks are ignored unless the repo's config sets auto_run_on_jira: true.
   gate:
-    runs-on: ubuntu-latest
+    # Same machine as the tests, so a PC run uses no GitHub minutes at all.
+    runs-on: ${{ inputs.runs_on }}
     permissions:
       contents: read
     outputs:
@@ -187,21 +193,21 @@ jobs:
           echo "$msg" >> "$GITHUB_STEP_SUMMARY"
           if [ "$(yq '.jira_scope_comment // true' "$CONFIG_PATH")" = "true" ]; then
             printf '%s\n\nNo tests were written. If this ticket should be covered, add it to the scope (jira_scope_jql in %s of %s) and start the run again.\n' \
-              "$msg" "$CONFIG_PATH" "$GITHUB_REPOSITORY" > /tmp/skip.md
-            python3 .qa-agent-kit/scripts/jira.py comment "$KEY" --body-file /tmp/skip.md \
+              "$msg" "$CONFIG_PATH" "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/skip.md"
+            python3 .qa-agent-kit/scripts/jira.py comment "$KEY" --body-file "$RUNNER_TEMP/skip.md" \
               || echo "::warning::Could not comment on $KEY"
           fi
-          mkdir -p /tmp/qa-result
+          mkdir -p "$RUNNER_TEMP/qa-result"
           jq -n --arg key "$KEY" --arg run "$RUN_URL" --arg jira "${JIRA_BASE_URL%/}/browse/$KEY" --arg scope "$name" \
             '{issue_key:$key, status:"out_of_scope", scope:$scope, pr_url:"", allure_url:"", run_url:$run, jira_url:$jira}' \
-            > /tmp/qa-result/run.json
-          echo "$msg" > /tmp/qa-result/summary.md
+            > "$RUNNER_TEMP/qa-result/run.json"
+          echo "$msg" > "$RUNNER_TEMP/qa-result/summary.md"
       - name: Upload skip result
         if: steps.scope.outputs.run == 'false'
         uses: actions/upload-artifact@v4
         with:
           name: qa-agent-result-${{ inputs.issue_key }}
-          path: /tmp/qa-result
+          path: ${{ runner.temp }}/qa-result
           retention-days: 30
 
   qa-agent:
@@ -333,6 +339,15 @@ jobs:
             user='{}'
           fi
           jq -n --argjson d "$defaults" --argjson u "$user" '$d * $u' > "$OUT/config.json"
+          # A Windows PC runner keeps its tools, emulator and app builds on its own disk:
+          # no cloud caches, and no ChaosEngine/shaft-mcp installs into someone's PC.
+          pc=false
+          if [ "$RUNNER_OS" = Windows ]; then
+            pc=true
+            jq '.cache = false | .chaos_engine = false | .shaft_mcp = "false" | .node_version = ""' "$OUT/config.json" > "$OUT/config.pc.json"
+            mv "$OUT/config.pc.json" "$OUT/config.json"
+          fi
+          echo "pc=$pc" >> "$GITHUB_OUTPUT"
           cat "$OUT/config.json"
 
           base=$(jq -r '.base_branch' "$OUT/config.json")
@@ -689,7 +704,8 @@ jobs:
 
       - name: Set up Java for the Android build
         # Needed for the build and for Maestro, so it runs on a cached APK too.
-        if: steps.emu.outputs.need == 'true'
+        # A PC runner has its own Java (JAVA_HOME).
+        if: steps.emu.outputs.need == 'true' && steps.cfg.outputs.pc != 'true'
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -715,9 +731,17 @@ jobs:
           APP_BUILD: ${{ steps.emu.outputs.build }}
           APP_APK: ${{ steps.emu.outputs.apk }}
           APK_HIT: ${{ steps.apkcache.outputs.cache-hit }}
+          PC: ${{ steps.cfg.outputs.pc }}
+          APK_KEY: ${{ steps.emu.outputs.apk_key }}
+          FRESH: ${{ inputs.self_test_fresh }}
         run: |
           set -euo pipefail
           cache_dir="$RUNNER_TEMP/apk-cache"
+          if [ "$PC" = true ]; then
+            # Kept on the PC's disk, one folder per version of the app's sources.
+            cache_dir="$(cygpath -m "${QA_PC_HOME:?QA_PC_HOME is not set in the runner .env}")/apk-cache/$APK_KEY"
+            if [ -f "$cache_dir/app.apk" ] && [ "$FRESH" != true ]; then APK_HIT=true; fi
+          fi
           if [ "$APK_HIT" = "true" ] && [ -f "$cache_dir/app.apk" ]; then
             echo "Using the cached APK for '$APP_NAME' (app sources unchanged); build skipped"
           else
@@ -767,7 +791,7 @@ jobs:
           key: ${{ steps.emu.outputs.avd_key }}
 
       - name: Enable KVM
-        if: steps.apk.outcome == 'success'
+        if: steps.apk.outcome == 'success' && steps.cfg.outputs.pc != 'true'
         continue-on-error: true
         run: |
           # Hardware acceleration for the emulator. GitHub's Linux runners need a udev
@@ -782,7 +806,7 @@ jobs:
 
       - name: Create the emulator and its boot snapshot
         id: avd
-        if: steps.apk.outcome == 'success' && steps.avdcache.outputs.cache-hit != 'true'
+        if: steps.apk.outcome == 'success' && steps.avdcache.outputs.cache-hit != 'true' && steps.cfg.outputs.pc != 'true'
         continue-on-error: true
         timeout-minutes: 25
         env:
@@ -862,7 +886,7 @@ jobs:
 
       - name: Start the emulator and install the app
         id: android
-        if: steps.apk.outcome == 'success' && (steps.avdcache.outputs.cache-hit == 'true' || steps.avd.outcome == 'success')
+        if: steps.apk.outcome == 'success' && (steps.cfg.outputs.pc == 'true' || steps.avdcache.outputs.cache-hit == 'true' || steps.avd.outcome == 'success')
         continue-on-error: true
         timeout-minutes: 15
         env:
@@ -871,8 +895,19 @@ jobs:
           API: ${{ steps.emu.outputs.api }}
           APK: ${{ steps.apk.outputs.path }}
           APP_NAME: ${{ steps.emu.outputs.app }}
+          PC: ${{ steps.cfg.outputs.pc }}
         run: |
           set -euo pipefail
+          if [ "$PC" = true ]; then
+            # The PC has the emulator and Maestro installed already.
+            bash "$KIT/scripts/pc_emulator.sh" "$APK" "$(jq -r '.android_reverse_ports | join(" ")' "$OUT/config.json")"
+            {
+              echo "ANDROID_EMULATOR_ACTIVE=1"
+              echo "ANDROID_APK=$APK"
+              echo "ANDROID_APP=$APP_NAME"
+            } >> "$GITHUB_ENV"
+            exit 0
+          fi
           export ANDROID_AVD_HOME="$HOME/.android/avd"
           adb="$SDK/platform-tools/adb"
           # On a cache hit the first-boot step is skipped, and hosted runners don't
@@ -1132,7 +1167,7 @@ jobs:
           code=$?
           set -e
           dur=$(( $(date +%s) - start ))
-          if [ -n "$rec" ]; then kill -INT "$rec" 2>/dev/null || true; sleep 3; adb pull /sdcard/selftest.mp4 "$dir/selftest.mp4" >/dev/null 2>&1 || true; fi
+          if [ -n "$rec" ]; then adb shell pkill -INT screenrecord || kill -INT "$rec" 2>/dev/null || true; sleep 3; adb pull /sdcard/selftest.mp4 "$dir/selftest.mp4" >/dev/null 2>&1 || true; fi
           echo "--- self_test_command output (last 60 lines) ---"; tail -60 "$dir/output.log"
           status=passed; [ "$code" -eq 0 ] || status=failed
           device=$([ "${ANDROID_EMULATOR_ACTIVE:-}" = "1" ] && echo android-emulator || echo node)
@@ -1705,3 +1740,6 @@ jobs:
           if grep -q '❌' "$GITHUB_STEP_SUMMARY"; then echo "::error::Kit self-test failed"; exit 1; fi
           echo "Kit self-test passed"
 
+      - name: Close the emulator on the PC
+        if: always() && steps.cfg.outputs.pc == 'true' && steps.emu.outputs.need == 'true'
+        run: adb emu kill || true
