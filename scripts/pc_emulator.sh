@@ -77,4 +77,8 @@ done
 for p in $ports; do "$adb" reverse "tcp:$p" "tcp:$p" >/dev/null; echo "Emulator localhost:$p -> PC localhost:$p"; done
 "$adb" shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS >/dev/null 2>&1 || true
 "$adb" shell input keyevent 82 || true
+if [ "$headless" != true ]; then
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$(dirname "$0")/pc_show_window.ps1")" -Port "$port" \
+    || echo "The window could not be brought to the front; the tests are not affected"
+fi
 say "emulator ready"
