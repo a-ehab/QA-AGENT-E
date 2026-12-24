@@ -20,8 +20,7 @@ Actions minutes, and phone tests run on an Android emulator on that PC.
 ## Show or hide the emulator
 
 The emulator window shows on the PC's desktop during a run, in front of the other windows when
-the tests start. To run in the background without
-a window, turn on `headless` for that run:
+the tests start. To run in the background without a window, turn on `headless` for that run:
 
 - **Actions → Run workflow**: tick `headless`.
 - **Chat**: say "headless". From a terminal: `QA_AGENT_HEADLESS=true scripts/qa-agent-chat.sh start OWNER/REPO KEY`.
@@ -30,7 +29,7 @@ a window, turn on `headless` for that run:
 Don't click in the window or close it while a test runs: that changes the test. Every run
 starts a new emulator, so the choice of the last run doesn't matter. Cloud runs have no window.
 
-Is the PC ready?
+## Is the PC ready?
 
 ```bash
 gh api repos/OWNER/REPO/actions/runners --jq '.runners[] | {name, status, busy}'
