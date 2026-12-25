@@ -37,6 +37,20 @@ gh api repos/OWNER/REPO/actions/runners --jq '.runners[] | {name, status, busy}'
 
 `online` and not `busy` means a run starts right away.
 
+## After a restart
+
+The runner does not start by itself when the PC restarts, unless you set that up. After a
+restart, or when the check above says `offline`:
+
+1. Sign in to Windows.
+2. Start the runner from the desktop: `run.cmd` in the runner's folder, or your own script
+   that sets the PATH first (see Setup).
+3. Leave its window open. Closing it stops the runner, and a test that is running stops too.
+4. Run the check again. It should say `online`.
+
+Start only one copy of the runner. Runs that were waiting in the queue start on their own,
+so look at the Actions tab before you start another one.
+
 ## Safety
 
 - Register the runner on a **private** repository only. On a public one, a pull request
