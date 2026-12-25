@@ -59,6 +59,7 @@ examples/qa-agent.config.yml     per-repo settings, all optional
 chat/qa-agent/SKILL.md           Claude skill: start runs from chat, get the report back
 scripts/qa-agent-chat.sh         same from a terminal (start / status / report / run)
 docs/jira-automation.md          Jira Automation rule to trigger it
+docs/pc-runner.md                run on your own Windows PC instead of GitHub's machines
 ```
 
 ## When does it run?
@@ -69,6 +70,21 @@ By default, **only when you ask**: from chat (`qa-agent` skill) or with
 Set `auto_run_on_jira: true` in `.github/qa-agent.yml` to let Jira start runs
 automatically, for example when a ticket is assigned to the QA agent's Jira
 user ([docs/jira-automation.md](docs/jira-automation.md)).
+
+### Cloud or your own PC
+
+A run uses GitHub's machines unless the caller workflow sends it to a self-hosted
+runner with the `runs_on` input. With your own Windows PC as the runner, runs use no
+GitHub Actions minutes, and phone tests run on an Android emulator on that PC.
+
+- **Per run:** with the `run_on` input in the caller workflow (see
+  `examples/caller-workflow.yml`), pick `pc` or `cloud` on **Run workflow**, or say
+  "on my PC" or "in the cloud" in chat.
+- **Emulator window:** it shows on the PC's desktop by default. Tick `headless`, or say
+  "headless" in chat, to hide it for that run.
+- **PC off or restarted:** the run waits in the queue until the runner is started again.
+
+Setup, the choices and what to do after a restart: [docs/pc-runner.md](docs/pc-runner.md).
 
 ### Limit the agent to one board or part of the product
 
@@ -84,7 +100,7 @@ learns from the same tickets.
 
 Set `android_emulator: true` with `android_build_command` and
 `android_apk_path`. The run builds the app, starts an Android emulator on the
-GitHub runner, installs the app and Maestro, and the agent runs its Maestro
+runner (GitHub's machine or [your PC](docs/pc-runner.md)), installs the app and Maestro, and the agent runs its Maestro
 flows there with a screen recording per test (attached to the Jira ticket and
 Slack). Each phone test also shows in the Allure report with its steps, video
 and screenshots, like the web and API tests. If
@@ -396,7 +412,7 @@ the config. The job has a 60-minute timeout and one run per issue at a time.
 
 - Jira Cloud and Data Center via REST API v2. Attachments are listed by name
   only; screenshots in the story aren't read yet.
-- The Allure report is attached to the run as a single HTML file. Publishing it
-  to GitHub Pages is a possible next step.
+- Without a hosted report (see "Hosted Allure reports"), the Allure report is only a
+  single HTML file attached to the run.
 - The app under test must be reachable from the GitHub runner (public staging,
-  or use a self-hosted runner via the `runs_on` input).
+  or use a self-hosted runner via the `runs_on` input, see [docs/pc-runner.md](docs/pc-runner.md)).
