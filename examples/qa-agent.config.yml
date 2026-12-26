@@ -129,6 +129,8 @@ chaos_engine: true            # install ChaosEngine (github.com/AutomatestHQ/cha
                               # its files never go into the PR. Set false to use plain Claude Code.
 chaos_engine_version: ""      # pin a release or 40-char commit; empty = latest
 chaos_engine_args: ""         # extra installer flags, e.g. "--without-caveman --no-auto-addons"
+chaos_engine_pc_label: chaos-engine   # on a PC runner ChaosEngine is off; a ticket with this label
+                              # gets it for that run (docs/pc-runner.md). Empty = never on a PC
 shaft_mcp: auto               # live scenario recording + codegen with shaft-mcp / shaft-cli.
                               # auto = on when the repo depends on SHAFT Engine; true / false to force
 shaft_mcp_version: ""         # pin a SHAFT release; empty = latest
