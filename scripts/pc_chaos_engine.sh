@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Windows PC runner: ChaosEngine for one run, with all its tools in one folder.
+#   pc_chaos_engine.sh prepare        makes the folder and points later steps at it
+#   pc_chaos_engine.sh run CMD...     runs the installer with the user folders inside it
+#   pc_chaos_engine.sh unhook         puts the checkout's git hooks setting back
+#   pc_chaos_engine.sh delete         deletes the folder
+set -euo pipefail
+dir="$(cygpath -u "${QA_BUILD_DIR:?QA_BUILD_DIR is not set in the runner .env}")/ce-trial"
+mark="$dir/made-by-qa-agent"
+
+remove() {
+  [ -e "$dir" ] || return 0
+  if [ ! -f "$mark" ]; then echo "::warning::$dir was not made by the QA agent; leaving it alone"; return 1; fi
+  # The marker goes last, so a folder that could not be emptied is still ours next time.
+  for _ in 1 2 3; do
+    find "$dir" -mindepth 1 -maxdepth 1 ! -name "$(basename "$mark")" -exec rm -rf -- {} + 2>/dev/null || true
+    [ "$(ls -A "$dir")" = "$(basename "$mark")" ] && { rm -rf -- "$dir"; echo "Deleted $dir"; return 0; }
+    sleep 5
+  done
+  echo "::warning::Could not delete all of $dir (a program may still use it). The next trial tries again, or delete it by hand."
+  return 1
+}
+
+case "${1:-}" in
+  prepare)
+    remove
+    mkdir -p "$dir/home" "$dir/local" "$dir/roaming"
+    echo "Folder for ChaosEngine's tools, deleted after the run" > "$mark"
+    git config --local --get core.hooksPath > "$RUNNER_TEMP/ce-hooks-before" || true
+    w=$(cygpath -m "$dir")
+    {
+      echo "CHAOS_ENGINE_USER_DIR=$w/data"
+      echo "CHAOS_ENGINE_STATE_DIR=$w/state"
+      echo "CHAOS_ENGINE_CACHE_DIR=$w/cache"
+      echo "CHAOS_ENGINE_PLAN_AUTO_PANE=0"
+      echo "UV_CACHE_DIR=$w/uv-cache"
+      echo "UV_TOOL_DIR=$w/uv-tools"
+      echo "UV_TOOL_BIN_DIR=$w/bin"
+      echo "UV_PYTHON_INSTALL_DIR=$w/python"
+    } >> "$GITHUB_ENV" ;;
+  run)
+    shift
+    [ -f "$mark" ] || { echo "Run prepare first"; exit 1; }
+    w=$(cygpath -m "$dir")
+    env HOME="$w/home" USERPROFILE="$(cygpath -w "$dir/home")" \
+      LOCALAPPDATA="$(cygpath -w "$dir/local")" APPDATA="$(cygpath -w "$dir/roaming")" \
+      NPM_CONFIG_PREFIX="$w/npm" npm_config_cache="$w/npm-cache" "$@" ;;
+  unhook)
+    before=$(cat "$RUNNER_TEMP/ce-hooks-before" 2>/dev/null || true)
+    if [ -n "$before" ]; then git config --local core.hooksPath "$before"
+    else git config --local --unset-all core.hooksPath || true; fi ;;
+  delete) remove || true ;;
+  *) echo "Usage: $0 prepare|run CMD...|unhook|delete"; exit 2 ;;
+esac

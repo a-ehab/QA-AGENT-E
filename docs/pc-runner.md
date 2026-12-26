@@ -8,7 +8,8 @@ Actions minutes, and phone tests run on an Android emulator on that PC.
 | Cost | No GitHub minutes | Uses the account's Actions minutes |
 | Needs | PC on, signed in, runner window open | Nothing |
 | If the PC is off | The run waits in the queue and starts when the PC is back (GitHub drops it after 24 hours) | Not affected |
-| ChaosEngine, shaft-mcp | Not installed on the PC | As set in the config |
+| ChaosEngine | Off, unless the ticket has the label `chaos-engine` | As set in the config |
+| shaft-mcp | Not installed on the PC | As set in the config |
 | Runs at the same time | One; the next one waits | Several |
 
 ## Choose where a run goes
@@ -28,6 +29,13 @@ the tests start. To run in the background without a window, turn on `headless` f
 
 Don't click in the window or close it while a test runs: that changes the test. Every run
 starts a new emulator, so the choice of the last run doesn't matter. Cloud runs have no window.
+
+## Try ChaosEngine on the PC
+
+Put the label `chaos-engine` on a ticket (`chaos_engine_pc_label` in the config; empty turns
+this off). For that run only, ChaosEngine and its own Python, Node, Java and code memory
+tools are downloaded into one folder, `ce-trial` in `QA_BUILD_DIR`, and deleted at the end
+of the run. If the install fails, the run goes on without it.
 
 ## Is the PC ready?
 

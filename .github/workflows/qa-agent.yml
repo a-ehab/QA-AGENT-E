@@ -335,6 +335,7 @@ jobs:
             "chaos_engine": true,
             "chaos_engine_version": "",
             "chaos_engine_args": "",
+            "chaos_engine_pc_label": "chaos-engine",
             "shaft_mcp": "auto",
             "shaft_mcp_version": "",
             "model": "claude-sonnet-5-5",
@@ -350,7 +351,8 @@ jobs:
           fi
           jq -n --argjson d "$defaults" --argjson u "$user" '$d * $u' > "$OUT/config.json"
           # A Windows PC runner keeps its tools, emulator and app builds on its own disk:
-          # no cloud caches, and no ChaosEngine/shaft-mcp installs into someone's PC.
+          # no cloud caches, and no ChaosEngine/shaft-mcp installs into someone's PC
+          # (a ticket with the chaos_engine_pc_label gets ChaosEngine for that run only).
           pc=false
           if [ "$RUNNER_OS" = Windows ]; then
             pc=true
@@ -1103,9 +1105,29 @@ jobs:
             ~/.cache/uv
           key: ${{ steps.cfg.outputs.ce_cache_key }}
 
+      # On a Windows PC runner ChaosEngine is off, unless the ticket asks for it with
+      # chaos_engine_pc_label. Then all of its tools go into one folder, which is
+      # deleted at the end of the run.
+      - name: Decide whether to try ChaosEngine on the PC
+        id: cepc
+        if: steps.cfg.outputs.pc == 'true' && !inputs.self_test
+        run: |
+          label=$(jq -r '.chaos_engine_pc_label // ""' "$OUT/config.json" | tr '[:upper:]' '[:lower:]')
+          if [ -z "$label" ] || ! sed -n 's/^- \*\*Labels:\*\* //p' "$OUT/story.md" | tr '[:upper:]' '[:lower:]' | tr ',' '\n' | sed 's/^ *//;s/ *$//' | grep -qxF -- "$label"; then
+            echo "ChaosEngine stays off on this PC (the ticket has no label ${label:-for it})"
+            exit 0
+          fi
+          if bash "$KIT/scripts/pc_chaos_engine.sh" prepare; then
+            echo "on=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Could not prepare the folder for ChaosEngine; continuing without it"
+          fi
+
       - name: Install ChaosEngine
         id: ce
-        if: steps.cfg.outputs.chaos_engine == 'true'
+        if: steps.cfg.outputs.chaos_engine == 'true' || steps.cepc.outputs.on == 'true'
+        env:
+          CE_ON_PC: ${{ steps.cepc.outputs.on }}
         run: |
           # ChaosEngine (https://github.com/AutomatestHQ/chaos-engine) gives Claude Code
           # its Research -> Plan -> Implement -> Verify -> Review contract, safety hooks
@@ -1117,13 +1139,20 @@ jobs:
           if [ -n "$ver" ]; then flags+=(--version "$ver"); fi
           if [ -n "$extra" ]; then read -r -a more <<< "$extra"; flags+=("${more[@]}"); fi
           curl -fsSL "https://raw.githubusercontent.com/AutomatestHQ/chaos-engine/main/install.sh" -o "$RUNNER_TEMP/ce-install.sh"
-          if CI=1 bash "$RUNNER_TEMP/ce-install.sh" "${flags[@]}"; then
+          run=(bash "$RUNNER_TEMP/ce-install.sh")
+          if [ "${CE_ON_PC:-}" = true ]; then
+            # No winget installs of Git, Node or PowerShell on someone's PC.
+            flags+=(--skip-prerequisites)
+            run=(bash "$KIT/scripts/pc_chaos_engine.sh" run "${run[@]}")
+          fi
+          if CI=1 "${run[@]}" "${flags[@]}"; then
             echo "CHAOS_ENGINE_ACTIVE=1" >> "$GITHUB_ENV"
             echo "ok=true" >> "$GITHUB_OUTPUT"
           else
             echo "::warning::ChaosEngine install failed; continuing without it"
             git reset -q --hard "$TOOL_BASE_SHA"
             git ls-files --others --exclude-standard | grep -vxF -f "$RUNNER_TEMP/untracked-before.txt" | while IFS= read -r f; do rm -f -- "$f"; done || true
+            if [ "${CE_ON_PC:-}" = true ]; then bash "$KIT/scripts/pc_chaos_engine.sh" unhook; fi
           fi
 
       - name: Save ChaosEngine cache
@@ -1271,6 +1300,10 @@ jobs:
           print(last[-1500:] if last else "(none)")
           PY
           cat "$OUT/agent-diagnostics.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Take ChaosEngine's git hooks out of the PC's checkout
+        if: always() && steps.cepc.outputs.on == 'true'
+        run: bash "$KIT/scripts/pc_chaos_engine.sh" unhook
 
       - name: Check agent output
         id: result
@@ -1768,6 +1801,10 @@ jobs:
       - name: Close the emulator on the PC
         if: always() && steps.cfg.outputs.pc == 'true' && steps.emu.outputs.need == 'true'
         run: adb emu kill || true
+
+      - name: Delete ChaosEngine from the PC
+        if: always() && steps.cepc.outputs.on == 'true'
+        run: bash "$KIT/scripts/pc_chaos_engine.sh" delete
 
       - name: Fail the run if the agent never finished
         if: always() && steps.result.outputs.unfinished == 'true' && !inputs.self_test
