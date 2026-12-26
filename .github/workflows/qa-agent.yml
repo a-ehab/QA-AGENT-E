@@ -1110,7 +1110,7 @@ jobs:
       # deleted at the end of the run.
       - name: Decide whether to try ChaosEngine on the PC
         id: cepc
-        if: steps.cfg.outputs.pc == 'true' && !inputs.self_test
+        if: steps.cfg.outputs.pc == 'true'
         run: |
           label=$(jq -r '.chaos_engine_pc_label // ""' "$OUT/config.json" | tr '[:upper:]' '[:lower:]')
           if [ -z "$label" ] || ! sed -n 's/^- \*\*Labels:\*\* //p' "$OUT/story.md" | tr '[:upper:]' '[:lower:]' | tr ',' '\n' | sed 's/^ *//;s/ *$//' | grep -qxF -- "$label"; then
@@ -1138,14 +1138,14 @@ jobs:
           flags=(--scope project --hosts claude --no-store-schedule --no-modify-path --yes)
           if [ -n "$ver" ]; then flags+=(--version "$ver"); fi
           if [ -n "$extra" ]; then read -r -a more <<< "$extra"; flags+=("${more[@]}"); fi
-          curl -fsSL "https://raw.githubusercontent.com/AutomatestHQ/chaos-engine/main/install.sh" -o "$RUNNER_TEMP/ce-install.sh"
-          run=(bash "$RUNNER_TEMP/ce-install.sh")
           if [ "${CE_ON_PC:-}" = true ]; then
-            # No winget installs of Git, Node or PowerShell on someone's PC.
-            flags+=(--skip-prerequisites)
-            run=(bash "$KIT/scripts/pc_chaos_engine.sh" run "${run[@]}")
+            if [ -n "$extra" ]; then echo "::notice::chaos_engine_args is not used on a PC"; fi
+            run=(bash "$KIT/scripts/pc_chaos_engine.sh" install "$ver")
+          else
+            curl -fsSL "https://raw.githubusercontent.com/AutomatestHQ/chaos-engine/main/install.sh" -o "$RUNNER_TEMP/ce-install.sh"
+            run=(bash "$RUNNER_TEMP/ce-install.sh" "${flags[@]}")
           fi
-          if CI=1 "${run[@]}" "${flags[@]}"; then
+          if CI=1 "${run[@]}"; then
             echo "CHAOS_ENGINE_ACTIVE=1" >> "$GITHUB_ENV"
             echo "ok=true" >> "$GITHUB_OUTPUT"
           else

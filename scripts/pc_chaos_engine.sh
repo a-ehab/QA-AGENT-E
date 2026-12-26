@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Windows PC runner: ChaosEngine for one run, with all its tools in one folder.
 #   pc_chaos_engine.sh prepare        makes the folder and points later steps at it
-#   pc_chaos_engine.sh run CMD...     runs the installer with the user folders inside it
+#   pc_chaos_engine.sh install [VER]  installs ChaosEngine with the user folders inside it
 #   pc_chaos_engine.sh unhook         puts the checkout's git hooks setting back
 #   pc_chaos_engine.sh delete         deletes the folder
 set -euo pipefail
@@ -38,17 +38,24 @@ case "${1:-}" in
       echo "UV_TOOL_BIN_DIR=$w/bin"
       echo "UV_PYTHON_INSTALL_DIR=$w/python"
     } >> "$GITHUB_ENV" ;;
-  run)
-    shift
+  install)
     [ -f "$mark" ] || { echo "Run prepare first"; exit 1; }
     w=$(cygpath -m "$dir")
+    # install.sh refuses Git Bash, so Windows needs its own PowerShell installer.
+    curl -fsSL "https://raw.githubusercontent.com/AutomatestHQ/chaos-engine/main/install.ps1" -o "$dir/install.ps1"
+    flags=(-Scope project -Hosts claude -NoStoreSchedule -NoModifyPath -Yes)
+    if [ -n "${2:-}" ]; then flags+=(-Version "$2"); fi
+    # No winget installs of Git, Node or PowerShell, and no PATH change on someone's PC.
     env HOME="$w/home" USERPROFILE="$(cygpath -w "$dir/home")" \
       LOCALAPPDATA="$(cygpath -w "$dir/local")" APPDATA="$(cygpath -w "$dir/roaming")" \
-      NPM_CONFIG_PREFIX="$w/npm" npm_config_cache="$w/npm-cache" "$@" ;;
+      NPM_CONFIG_PREFIX="$w/npm" npm_config_cache="$w/npm-cache" \
+      CHAOS_ENGINE_PREREQUISITES=skip CHAOS_ENGINE_MODIFY_PATH=0 \
+      powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
+        -File "$(cygpath -w "$dir/install.ps1")" "${flags[@]}" ;;
   unhook)
     before=$(cat "$RUNNER_TEMP/ce-hooks-before" 2>/dev/null || true)
     if [ -n "$before" ]; then git config --local core.hooksPath "$before"
     else git config --local --unset-all core.hooksPath || true; fi ;;
   delete) remove || true ;;
-  *) echo "Usage: $0 prepare|run CMD...|unhook|delete"; exit 2 ;;
+  *) echo "Usage: $0 prepare|install [VER]|unhook|delete"; exit 2 ;;
 esac
