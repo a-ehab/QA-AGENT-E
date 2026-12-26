@@ -43,6 +43,14 @@ case "${1:-}" in
     w=$(cygpath -m "$dir")
     # install.sh refuses Git Bash, so Windows needs its own PowerShell installer.
     curl -fsSL "https://raw.githubusercontent.com/AutomatestHQ/chaos-engine/main/install.ps1" -o "$dir/install.ps1"
+    # Put uv where install.ps1 looks for it. Its own download step needs a .NET value
+    # that is empty in Windows PowerShell 5.1 on some PCs ("null-valued expression").
+    uv_version=0.14.0
+    uv_sha=4599e5fcab7f4eb1c1524c2ead0a95f825971b5d32015cdc22477193b4b7e27f
+    mkdir -p "$dir/local/chaos-engine/bin"
+    curl -fsSL --retry 3 "https://github.com/astral-sh/uv/releases/download/$uv_version/uv-x86_64-pc-windows-msvc.zip" -o "$dir/uv.zip"
+    echo "$uv_sha  $dir/uv.zip" | sha256sum -c -
+    unzip -q -o "$dir/uv.zip" -d "$dir/local/chaos-engine/bin"
     flags=(-Scope project -Hosts claude -NoStoreSchedule -NoModifyPath -Yes)
     if [ -n "${2:-}" ]; then flags+=(-Version "$2"); fi
     # No winget installs of Git, Node or PowerShell, and no PATH change on someone's PC.
@@ -51,7 +59,12 @@ case "${1:-}" in
       NPM_CONFIG_PREFIX="$w/npm" npm_config_cache="$w/npm-cache" \
       CHAOS_ENGINE_PREREQUISITES=skip CHAOS_ENGINE_MODIFY_PATH=0 \
       powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
-        -File "$(cygpath -w "$dir/install.ps1")" "${flags[@]}" ;;
+        -File "$(cygpath -w "$dir/install.ps1")" "${flags[@]}" || {
+        code=$?
+        # The checkout is cleaned after a failure, so show the installer's own log now.
+        for f in .chaos-engine-state/logs/*.log; do [ -f "$f" ] && { echo "--- $f"; tail -n 60 "$f"; }; done
+        exit "$code"
+      } ;;
   unhook)
     before=$(cat "$RUNNER_TEMP/ce-hooks-before" 2>/dev/null || true)
     if [ -n "$before" ]; then git config --local core.hooksPath "$before"
