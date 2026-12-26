@@ -35,7 +35,8 @@ starts a new emulator, so the choice of the last run doesn't matter. Cloud runs 
 Put the label `chaos-engine` on a ticket (`chaos_engine_pc_label` in the config; empty turns
 this off). For that run only, ChaosEngine and its own Python, Node, Java and code memory
 tools are downloaded into one folder, `ce-trial` in `QA_BUILD_DIR`, and deleted at the end
-of the run. If the install fails, the run goes on without it.
+of the run. If the install fails, the run goes on without it. **QA Agent self-test** with such
+a ticket tries the install without using Claude.
 
 ## Is the PC ready?
 
