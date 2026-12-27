@@ -50,7 +50,7 @@ case "${1:-}" in
     mkdir -p "$dir/local/chaos-engine/bin"
     curl -fsSL --retry 3 "https://github.com/astral-sh/uv/releases/download/$uv_version/uv-x86_64-pc-windows-msvc.zip" -o "$dir/uv.zip"
     echo "$uv_sha  $dir/uv.zip" | sha256sum -c -
-    unzip -q -o "$dir/uv.zip" -d "$dir/local/chaos-engine/bin"
+    python3 -I -m zipfile -e "$w/uv.zip" "$w/local/chaos-engine/bin"   # Git Bash may have no unzip
     flags=(-Scope project -Hosts claude -NoStoreSchedule -NoModifyPath -Yes)
     if [ -n "${2:-}" ]; then flags+=(-Version "$2"); fi
     # No winget installs of Git, Node or PowerShell, and no PATH change on someone's PC.
