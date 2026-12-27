@@ -60,6 +60,8 @@ chat/qa-agent/SKILL.md           Claude skill: start runs from chat, get the rep
 scripts/qa-agent-chat.sh         same from a terminal (start / status / report / run)
 docs/jira-automation.md          Jira Automation rule to trigger it
 docs/pc-runner.md                run on your own Windows PC instead of GitHub's machines
+.claude/skills/deepeval/         third-party skill for testing AI features (see "Testing AI features")
+skills-lock.json                 which version of that skill is installed
 ```
 
 ## When does it run?
@@ -391,6 +393,26 @@ a table of parts in the run summary.
    test a first run (app build and emulator setup from scratch).
 
 Run it after every kit change, before real tickets use it.
+
+## Testing AI features (DeepEval skill)
+
+`.claude/skills/deepeval/` is the [DeepEval](https://github.com/confident-ai/deepeval)
+skill by Confident AI (Apache-2.0, copied unchanged). It teaches Claude Code to write
+pytest checks for AI features, such as a chatbot or an assistant, where the answer is
+worded differently each time and a normal assertion can't judge it. Claude Code loads it
+when it is opened in this repository. QA Agent ticket runs do not use it.
+
+Only the instructions are installed, not the `deepeval` Python package. Before using it:
+
+- **It can cost money.** `deepeval generate` and most metrics in `deepeval test run` call
+  an AI model, normally billed to your own API key. Agree on the model and the number of
+  test cases first. A local model avoids the API bill.
+- **It can send data out.** The skill suggests saving results to Confident AI, a hosted
+  service. Say no to that, and don't run `deepeval login`, unless you want test data
+  stored there.
+
+It was installed with `npx skills add confident-ai/deepeval --skill "deepeval"`. Run the
+same command again to update it, and review the diff.
 
 ## Safety rails
 

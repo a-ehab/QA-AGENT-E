@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "deepeval": {
+      "commit": "f8367cc530a3766fae36060bfc708d0af1367c4c",
+      "computedHash": "55c8d336b5cfed32a4ea055ae3480291f52debd696db54f9df4b54db9f5d3b26",
+      "skillPath": "skills/deepeval/SKILL.md",
+      "source": "confident-ai/deepeval",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
